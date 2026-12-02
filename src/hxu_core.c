@@ -602,13 +602,26 @@ void hxu_draw_image(hxu_canvas *c, hxu_image *img, hxu_rect r, hxu_color tint) {
 hxu_surface *hxu_canvas_surface(const hxu_canvas *c) { return c->s; }
 
 hxu_image *hxu_image_new(hxu *ui, int w, int h, const uint32_t *argb) {
-    if (w <= 0 || h <= 0 || !argb || !ui->gfx) return NULL;
+    if (w <= 0 || h <= 0 || !ui->gfx) return NULL;
     hxu_image *img = zalloc(sizeof *img);
     if (!img) return NULL;
     img->ui = ui; img->w = w; img->h = h;
     img->tex = ui->gfx->image_new(ui, w, h, argb);
     if (!img->tex) { HXU_FREE(img); return NULL; }
     return img;
+}
+
+int hxu_image_update(hxu_image *img, int x, int y, int w, int h, const void *rgba, int stride) {
+    if (!img || !rgba || w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > img->w || y + h > img->h) return -1;
+    if (!stride) stride = w * 4;
+    if (stride < w * 4 || !img->ui->gfx->image_update) return -1;
+    img->ui->gfx->image_update(img->ui, img->tex, x, y, w, h, rgba, stride);
+    return 0;
+}
+
+void hxu_image_size(const hxu_image *img, int *w, int *h) {
+    if (w) *w = img ? img->w : 0;
+    if (h) *h = img ? img->h : 0;
 }
 
 void hxu_image_free(hxu_image *img) {

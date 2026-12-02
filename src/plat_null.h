@@ -17,7 +17,7 @@ typedef struct {
 #define HXU_NULL_LOG 4096
 typedef struct {
     hxu_null_entry e[HXU_NULL_LOG];
-    int n, dropped, frames, mask_updates;
+    int n, dropped, frames, mask_updates, image_updates;
 } hxu_null_log;
 
 hxu_null_log *hxu_null_log_of(hxu *ui);

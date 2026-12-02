@@ -212,9 +212,15 @@ static GLuint make_tex(gd *d, int w, int h, const void *rgba) { return make_tex_
 
 static void *g_image_new(hxu *ui, int w, int h, const uint32_t *argb) {
     gd *d = GD(ui);
-    uint8_t *px = HXU_MALLOC((size_t)w * (size_t)h * 4);
     gtex *t = HXU_MALLOC(sizeof *t);
-    if (!px || !t) { HXU_FREE(px); HXU_FREE(t); return NULL; }
+    if (!t) return NULL;
+    if (!argb) {                                               /* transparent, to be updated */
+        t->tex = make_tex(d, w, h, NULL);
+        t->w = w; t->h = h;
+        return t;
+    }
+    uint8_t *px = HXU_MALLOC((size_t)w * (size_t)h * 4);
+    if (!px) { HXU_FREE(t); return NULL; }
     for (size_t i = 0; i < (size_t)w * (size_t)h; i++) {      /* premultiply */
         uint32_t c = argb[i], a = c >> 24;
         px[4 * i + 0] = (uint8_t)((((c >> 16) & 255) * a + 127) / 255);
@@ -226,6 +232,23 @@ static void *g_image_new(hxu *ui, int w, int h, const uint32_t *argb) {
     t->w = w; t->h = h;
     HXU_FREE(px);
     return t;
+}
+
+static void g_image_update(hxu *ui, void *p, int x, int y, int w, int h, const void *rgba, int stride) {
+    gd *d = GD(ui);
+    gtex *t = p;
+    flush(d);                                   /* quads batched so far still see the old pixels */
+    d->gl.BindTexture(GL_TEXTURE_2D, t->tex);
+    d->gl.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    if (stride == w * 4) {
+        d->gl.TexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    } else {                                    /* ES 2 has no row length: a row at a time */
+        if (stride & 3) d->gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        for (int r = 0; r < h; r++)
+            d->gl.TexSubImage2D(GL_TEXTURE_2D, 0, x, y + r, w, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+                                (const uint8_t *)rgba + (size_t)r * (size_t)stride);
+    }
+    d->gl.BindTexture(GL_TEXTURE_2D, d->cur_tex);
 }
 
 static void g_image_free(hxu *ui, void *p) {
@@ -332,7 +355,7 @@ static int g_read(hxu *ui, uint32_t *argb) {
 const hxu_gfx hxu_gles2 = {
     "gles2", g_begin, g_end, g_quad, g_scissor, g_image_new, g_image_free,
     g_target_new, g_target_free, g_target_begin, g_target_end, g_target_image, g_read,
-    g_mask_new, g_mask_update, g_image_free, g_flush
+    g_mask_new, g_mask_update, g_image_free, g_flush, g_image_update
 };
 
 /* ---- setting up ------------------------------------------------------------------ */

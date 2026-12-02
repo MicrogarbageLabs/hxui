@@ -144,6 +144,19 @@ int main(int argc, char **argv) {
         if (d > maxd) maxd = d;
     }
     CHECK(diff == 0, "cached matches uncached: %d pixels differ (max %d)", diff, maxd);
+
+    /* hxu_image_update: one pixel, from rows with padding, into the (cached) image */
+    {
+        uint8_t rows[2 * 12] = { 0 };
+        rows[12 + 4 + 0] = 255; rows[12 + 4 + 2] = 255; rows[12 + 4 + 3] = 255;   /* (1, 1) magenta */
+        CHECK(hxu_image_update(img, 1, 0, 1, 2, rows + 4, 12) == 0, "image update accepted");
+        CHECK(hxu_image_update(img, 1, 1, 2, 1, rows, 0) != 0, "an update past the edge is refused");
+        hxu_invalidate(hxu_find(ui, "/img"));
+        hxu_step(ui, 0);
+        hxu_screenshot(ui, px);
+        CHECK(near(at(248, 138), 255, 0, 255, 8) && near(at(248, 102), 16, 16, 16, 8) && near(at(212, 102), 255, 0, 0, 8),
+              "updated pixels show (one now transparent), the rest stay: %d %d %d / %d %d %d", RGBP(at(248, 138)), RGBP(at(248, 102)));
+    }
     hxu_image_free(img);
     hxu_font_free(font);
     hxu_close(ui);

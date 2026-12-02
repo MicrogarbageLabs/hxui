@@ -266,8 +266,14 @@ void hxu_stroke(hxu_canvas *c, hxu_rect r, hxu_unit radius, hxu_unit width, hxu_
 void hxu_draw_image(hxu_canvas *c, hxu_image *img, hxu_rect r, hxu_color tint);
 hxu_surface *hxu_canvas_surface(const hxu_canvas *c);
 
-hxu_image *hxu_image_new(hxu *ui, int w, int h, const uint32_t *argb);   /* 0xAARRGGBB rows */
+hxu_image *hxu_image_new(hxu *ui, int w, int h, const uint32_t *argb);   /* 0xAARRGGBB rows; NULL = transparent */
 void       hxu_image_free(hxu_image *img);
+/* New pixels for part of an image, straight to the GPU with no conversion:
+ * bytes R, G, B, A, premultiplied (opaque pixels need nothing), `stride`
+ * bytes a row (0 = w * 4). For video frames and anything else that changes
+ * every frame. The caller marks the surfaces that show it dirty. */
+int        hxu_image_update(hxu_image *img, int x, int y, int w, int h, const void *rgba, int stride);
+void       hxu_image_size(const hxu_image *img, int *w, int *h);
 
 /* ---- text ---------------------------------------------------------------------
  * TrueType / OpenType (glyf outlines) through stb_truetype. Sizes are em

@@ -54,6 +54,7 @@ typedef struct hxu_gfx {
     void  (*mask_update)(hxu *ui, void *m, int x, int y, int w, int h, const uint8_t *a);
     void  (*mask_free)(hxu *ui, void *m);
     void  (*flush)(hxu *ui);                                  /* draw what's batched now */
+    void  (*image_update)(hxu *ui, void *img, int x, int y, int w, int h, const void *rgba, int stride);
 } hxu_gfx;
 
 /* ---- the platform ------------------------------------------------------------ */
