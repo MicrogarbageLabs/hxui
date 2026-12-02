@@ -601,6 +601,29 @@ static int egl_up(kd *k) {
     return 0;
 }
 
+/* Only the DRM master may set modes. Opening a card no one owns makes us master;
+   if a desktop owns it, say where to run instead of carrying on blind. */
+#define HXU_DRM_SET_MASTER _IO('d', 0x1e)
+static int take_screen(kd *k) {
+    if (!ioctl(k->fd, HXU_DRM_SET_MASTER, 0)) return 0;
+    int err = errno;
+    char active[32] = "", mine[64] = "";
+    FILE *f = fopen("/sys/class/tty/tty0/active", "r");
+    if (f) { if (fscanf(f, "%31s", active) != 1) active[0] = 0; fclose(f); }
+    for (int fd = 0; fd < 3 && !mine[0]; fd++)
+        if (isatty(fd) && ttyname_r(fd, mine, sizeof mine)) mine[0] = 0;
+    const char *me = strncmp(mine, "/dev/", 5) ? mine : mine + 5;
+    fprintf(stderr, "hxui kms: can't take the screen (%s): another program owns it", strerror(err));
+    if (active[0]) fprintf(stderr, ", probably the desktop on %s", active);
+    fprintf(stderr, ".\n");
+    if (!strncmp(me, "pts/", 4) || !me[0])
+        fprintf(stderr, "hxui kms: this isn't a text console (%s). Press Ctrl+Alt+F3, "
+                        "log in there and run it again.\n", me[0] ? "a terminal window" : "no terminal at all");
+    else if (active[0] && strcmp(me, active))
+        fprintf(stderr, "hxui kms: you're on %s but %s is on screen.\n", me, active);
+    return -1;
+}
+
 static int p_open(hxu *ui, const hxu_desc *d) {
     if (load()) return -1;
     kd *k = calloc(1, sizeof *k);
@@ -611,6 +634,7 @@ static int p_open(hxu *ui, const hxu_desc *d) {
     pthread_mutex_init(&k->mtx, NULL);
     k->offscreen = getenv("HXU_KMS_OFFSCREEN") != NULL;
     if (open_card(k, getenv("HXU_MODE"))) return -1;
+    if (!k->offscreen && take_screen(k)) return -1;
 
     const char *env = getenv("HXU_DPI");
     ui->dpi = env && atof(env) > 0 ? (float)atof(env) : d->dpi > 0 ? d->dpi : k->screen_dpi > 0 ? k->screen_dpi : 96;
