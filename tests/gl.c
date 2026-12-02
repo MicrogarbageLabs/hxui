@@ -1,0 +1,130 @@
+/* ============================================================
+ *  gl.c -- the real renderer, read back: opens a window (X11 + GLES2),
+ *  draws a known scene and checks pixels. Needs a display.
+ *
+ *    gl [out.ppm]     also writes the screenshot
+ *
+ *  Public domain (CC0). No warranty.
+ * ============================================================ */
+#define _DEFAULT_SOURCE
+#include "hxui.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int fails, checks;
+#define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+static uint32_t *px;
+static int W, H;
+static uint32_t at(int x, int y) { return px[y * W + x]; }
+#define R_(c) ((int)(((c) >> 16) & 255))
+#define G_(c) ((int)(((c) >> 8) & 255))
+#define B_(c) ((int)((c) & 255))
+static int near(uint32_t c, int r, int g, int b, int tol) {
+    return abs(R_(c) - r) <= tol && abs(G_(c) - g) <= tol && abs(B_(c) - b) <= tol;
+}
+#define RGBP(c) R_(c), G_(c), B_(c)
+
+static void draw_red(hxu_surface *s, hxu_canvas *c) { hxu_fill(c, hxu_bounds(s), 0, HXU_RGB(255, 0, 0)); }
+static void draw_round(hxu_surface *s, hxu_canvas *c) { hxu_fill(c, hxu_bounds(s), HXU_DP(20), HXU_RGB(0, 200, 0)); }
+static void draw_ring(hxu_surface *s, hxu_canvas *c) { hxu_stroke(c, hxu_bounds(s), HXU_DP(10), HXU_DP(4), HXU_RGB(255, 255, 255)); }
+static void draw_blue(hxu_surface *s, hxu_canvas *c) { hxu_fill(c, hxu_bounds(s), 0, HXU_RGB(0, 0, 255)); }
+static void draw_half(hxu_surface *s, hxu_canvas *c) { hxu_fill(c, hxu_bounds(s), 0, HXU_RGBA(255, 255, 255, 128)); }
+static hxu_image *img;
+static void draw_img(hxu_surface *s, hxu_canvas *c) { hxu_draw_image(c, img, hxu_bounds(s), 0); }
+
+static void scene(hxu *ui) {
+    hxu_surface *R = hxu_root(ui);
+#define S(nm, x0, y0, x1, y1, fn, fl) hxu_surface_new(R, &(hxu_surface_desc){ .name = nm, .anchor = HXU_PIN(0, 0), \
+        .l = HXU_DP(x0), .t = HXU_DP(y0), .r = HXU_DP(x1), .b = HXU_DP(y1), .draw = fn, .flags = fl })
+    S("red", 10, 10, 60, 40, draw_red, 0);
+    S("round", 80, 10, 160, 90, draw_round, 0);
+    S("ring", 180, 10, 240, 70, draw_ring, 0);
+    hxu_surface *clip = S("clip", 10, 100, 60, 150, NULL, HXU_CLIP);
+    hxu_surface_new(clip, &(hxu_surface_desc){ .name = "big", .anchor = HXU_PIN(0, 0),
+        .l = HXU_DP(-20), .t = HXU_DP(-20), .r = HXU_DP(100), .b = HXU_DP(100), .draw = draw_blue });
+    hxu_surface *gray = S("gray", 80, 100, 130, 150, draw_red, HXU_GRAYED);
+    (void)gray;
+    S("half", 150, 100, 200, 150, draw_half, 0);
+    uint32_t pix[4] = { 0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFFFFu };
+    img = hxu_image_new(ui, 2, 2, pix);
+    S("img", 210, 100, 250, 140, draw_img, 0);
+#undef S
+}
+
+static void write_ppm(const char *path) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fprintf(f, "P6\n%d %d\n255\n", W, H);
+    for (int i = 0; i < W * H; i++) { unsigned char b[3] = { (unsigned char)R_(px[i]), (unsigned char)G_(px[i]), (unsigned char)B_(px[i]) }; fwrite(b, 1, 3, f); }
+    fclose(f);
+}
+
+static hxu *run(float dpi) {
+    hxu *ui = hxu_open(&(hxu_desc){ .title = "hxui gl test", .width = HXU_DP(260), .height = HXU_DP(160),
+                                    .background = HXU_RGB(16, 16, 16), .dpi = dpi, .flags = HXU_WIN_FIXED_SIZE });
+    if (!ui) { printf("gl: no display, skipped\n"); exit(0); }
+    scene(ui);
+    for (int i = 0; i < 3; i++) hxu_step(ui, 0);
+    hxu_size_px(ui, &W, &H);
+    px = realloc(px, sizeof(uint32_t) * (size_t)W * (size_t)H);
+    CHECK(hxu_screenshot(ui, px) == 0, "screenshot");
+    return ui;
+}
+
+int main(int argc, char **argv) {
+    hxu *ui = run(96);
+    CHECK(W == 260 && H == 160, "window %dx%d", W, H);
+    CHECK(near(at(2, 2), 16, 16, 16, 0), "background %d %d %d", RGBP(at(2, 2)));
+    CHECK(near(at(35, 25), 255, 0, 0, 0), "red fill %d %d %d", RGBP(at(35, 25)));
+    CHECK(near(at(10, 10), 255, 0, 0, 0) && near(at(59, 39), 255, 0, 0, 0), "red's corner pixels are in");
+    CHECK(near(at(9, 25), 16, 16, 16, 0) && near(at(60, 25), 16, 16, 16, 0), "and nothing past its edges: %d %d %d / %d %d %d",
+          RGBP(at(9, 25)), RGBP(at(60, 25)));
+    CHECK(near(at(120, 50), 0, 200, 0, 0), "round fill");
+    CHECK(near(at(81, 11), 16, 16, 16, 0), "round corner is cut: %d %d %d", RGBP(at(81, 11)));
+    /* the 20-px corner arc has its centre at (100, 30) */
+    uint32_t e = at(85, 16);   /* centre 19.8 px from the arc centre: about 69% covered */
+    CHECK(G_(e) > 30 && G_(e) < 190, "anti-aliased arc: %d %d %d", RGBP(e));
+    CHECK(near(at(210, 12), 255, 255, 255, 2) && near(at(210, 40), 16, 16, 16, 0), "stroke drawn, inside empty: %d %d %d / %d %d %d",
+          RGBP(at(210, 12)), RGBP(at(210, 40)));
+    CHECK(near(at(35, 125), 0, 0, 255, 0) && near(at(70, 125), 16, 16, 16, 0) && near(at(35, 95), 16, 16, 16, 0),
+          "clip keeps the child inside: %d %d %d / %d %d %d", RGBP(at(35, 125)), RGBP(at(70, 125)));
+    uint32_t g = at(105, 125);
+    CHECK(abs(R_(g) - G_(g)) < 3 && abs(G_(g) - B_(g)) < 3 && R_(g) > 30 && R_(g) < 200, "grayed red is gray: %d %d %d", RGBP(g));
+    CHECK(near(at(175, 125), 136, 136, 136, 2), "half white over 16: %d %d %d", RGBP(at(175, 125)));
+    CHECK(near(at(212, 102), 255, 0, 0, 8) && near(at(248, 102), 0, 255, 0, 8) && near(at(212, 138), 0, 0, 255, 8),
+          "image corners: %d %d %d / %d %d %d / %d %d %d", RGBP(at(212, 102)), RGBP(at(248, 102)), RGBP(at(212, 138)));
+
+    /* the same scene with every surface cached: the same pixels */
+    uint32_t *plain = malloc(sizeof(uint32_t) * (size_t)W * (size_t)H);
+    memcpy(plain, px, sizeof(uint32_t) * (size_t)W * (size_t)H);
+    if (argc > 1) write_ppm(argv[1]);
+    for (hxu_surface *s = hxu_find(ui, "/red"); s; s = NULL) (void)s;
+    const char *names[] = { "/red", "/round", "/ring", "/clip", "/gray", "/half", "/img" };
+    for (int i = 0; i < 7; i++) hxu_set_flags(hxu_find(ui, names[i]), HXU_CACHE, 0);
+    hxu_step(ui, 0);
+    hxu_screenshot(ui, px);
+    int diff = 0, maxd = 0;
+    for (int i = 0; i < W * H; i++) {
+        int d = abs(R_(px[i]) - R_(plain[i])) + abs(G_(px[i]) - G_(plain[i])) + abs(B_(px[i]) - B_(plain[i]));
+        if (d > 3) diff++;
+        if (d > maxd) maxd = d;
+    }
+    CHECK(diff == 0, "cached matches uncached: %d pixels differ (max %d)", diff, maxd);
+    hxu_image_free(img);
+    hxu_close(ui);
+    free(plain);
+
+    /* 192 dpi: twice the pixels, the same picture */
+    ui = run(192);
+    CHECK(W == 520 && H == 320, "192 dpi window %dx%d", W, H);
+    CHECK(near(at(70, 50), 255, 0, 0, 0) && near(at(19, 50), 16, 16, 16, 0) && near(at(20, 50), 255, 0, 0, 0),
+          "red at twice the scale: %d %d %d", RGBP(at(19, 50)));
+    hxu_image_free(img);
+    hxu_close(ui);
+    free(px);
+    printf(fails ? "gl: %d of %d FAILED\n" : "gl: %d checks ok\n", fails ? fails : checks, checks);
+    return fails != 0;
+}

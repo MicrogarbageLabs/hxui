@@ -1,0 +1,297 @@
+/* ============================================================
+ *  hxui.h -- a small GUI library: surfaces and events.
+ *
+ *  Everything on screen is a surface: a rectangle in a tree, placed by
+ *  anchors, drawn by your callback, sent events by name. hxui has no
+ *  widgets and no fixed event list: a button is a surface whose handler
+ *  turns "pointer.down"/"pointer.up" into an event of your own.
+ *
+ *      hxu *ui = hxu_open(&(hxu_desc){ .title = "demo", .width = HXU_DP(480),
+ *                                      .height = HXU_DP(320) });
+ *      hxu_surface *b = hxu_surface_new(hxu_root(ui), &(hxu_surface_desc){
+ *          .name = "ok", .anchor = HXU_PIN(0.5, 0.5),
+ *          .l = HXU_DP(-40), .t = HXU_DP(-16), .r = HXU_DP(40), .b = HXU_DP(16),
+ *          .draw = draw_button, .on = button_events });
+ *      hxu_run(ui);
+ *
+ *  Units: hxu_unit is fixed point, 1 dp = 1 << HXU_GRAIN (16 by default).
+ *  A dp is 1/96 inch; the platform's DPI turns units into pixels.
+ *
+ *  Threads: the thread that called hxu_open owns the tree. Other threads
+ *  either hxu_post a function to run on it (always safe), or bracket
+ *  direct access with hxu_lock / hxu_unlock, which waits until the owner
+ *  is between frames (waiting for vsync or for input).
+ *
+ *  Public domain (CC0). No warranty.
+ * ============================================================ */
+#ifndef HXUI_H
+#define HXUI_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define HXUI_VERSION 0x000100   /* 0.1.0 */
+
+#ifndef HXU_GRAIN
+#define HXU_GRAIN 4             /* units per dp = 2^HXU_GRAIN */
+#endif
+
+typedef struct hxu         hxu;          /* one UI: a window (or a screen) and its tree */
+typedef struct hxu_surface hxu_surface;
+typedef struct hxu_canvas  hxu_canvas;
+typedef struct hxu_image   hxu_image;
+typedef int32_t  hxu_unit;
+typedef uint32_t hxu_color;              /* 0xAARRGGBB, not premultiplied */
+typedef uint32_t hxu_evt;
+
+#define HXU_DP(n)        ((hxu_unit)((n) * (1 << HXU_GRAIN)))
+#define HXU_TO_DP(u)     ((float)(u) / (1 << HXU_GRAIN))
+#define HXU_RGBA(r, g, b, a) ((hxu_color)(((uint32_t)(a) << 24) | ((uint32_t)(r) << 16) | ((uint32_t)(g) << 8) | (uint32_t)(b)))
+#define HXU_RGB(r, g, b) HXU_RGBA(r, g, b, 255)
+
+typedef struct { hxu_unit x, y, w, h; } hxu_rect;
+
+/* ---- anchors -------------------------------------------------------------
+ * Each edge of a surface sits at a fraction of its parent's size plus an
+ * offset: left = parent.w * x0 + l, right = parent.w * x1 + r, the same
+ * vertically. Equal fractions pin the surface to a point (its size is
+ * r - l by b - t); different ones stretch it with the parent. Fractions
+ * are Q16 (65536 = 1.0). */
+typedef struct { int32_t x0, y0, x1, y1; } hxu_anchor;
+#define HXU_Q16(f)          ((int32_t)((f) * 65536.0))
+#define HXU_PIN(fx, fy)     ((hxu_anchor){ HXU_Q16(fx), HXU_Q16(fy), HXU_Q16(fx), HXU_Q16(fy) })
+#define HXU_STRETCH         ((hxu_anchor){ 0, 0, 65536, 65536 })
+#define HXU_STRETCH_H(fy)   ((hxu_anchor){ 0, HXU_Q16(fy), 65536, HXU_Q16(fy) })
+#define HXU_STRETCH_V(fx)   ((hxu_anchor){ HXU_Q16(fx), 0, HXU_Q16(fx), 65536 })
+
+/* ---- surface flags -------------------------------------------------------- */
+enum {
+    HXU_HIDDEN     = 1u << 0,  /* not drawn, no input; children too */
+    HXU_GRAYED     = 1u << 1,  /* drawn desaturated and dimmed, no input; children too */
+    HXU_DISABLED   = 1u << 2,  /* no input (drawn normally); children too */
+    HXU_CLIP       = 1u << 3,  /* children are clipped to this surface */
+    HXU_CACHE      = 1u << 4,  /* draw into a texture, redraw only when changed */
+    HXU_SCALE_LOCK = 1u << 5,  /* content laid out at design_w x design_h, scaled uniformly to fit */
+    HXU_FOCUSABLE  = 1u << 6,  /* takes key focus when pressed */
+    HXU_PASS       = 1u << 7,  /* the pointer passes through (its children still hit) */
+    HXU_FRAME      = 1u << 8   /* receives "frame" every frame: animation */
+};
+#define HXU_INHERITED (HXU_HIDDEN | HXU_GRAYED | HXU_DISABLED)
+
+/* ---- events ----------------------------------------------------------------
+ * An event type is a number for a name. The built-in ones have fixed
+ * numbers; hxu_event_id interns any other name. */
+enum {
+    HXU_EV_NONE = 0,
+    HXU_EV_POINTER_DOWN,   /* "pointer.down"  hxu_pointer */
+    HXU_EV_POINTER_UP,     /* "pointer.up"    hxu_pointer */
+    HXU_EV_POINTER_MOVE,   /* "pointer.move"  hxu_pointer (to the captured surface while pressed) */
+    HXU_EV_WHEEL,          /* "wheel"         hxu_pointer (wheel_x, wheel_y) */
+    HXU_EV_ENTER,          /* "enter"         hxu_pointer, the surface only */
+    HXU_EV_LEAVE,          /* "leave"         hxu_pointer, the surface only */
+    HXU_EV_KEY_DOWN,       /* "key.down"      hxu_key, to the focus */
+    HXU_EV_KEY_UP,         /* "key.up"        hxu_key */
+    HXU_EV_TEXT,           /* "text"          hxu_text */
+    HXU_EV_FOCUS,          /* "focus"         the surface only */
+    HXU_EV_BLUR,           /* "blur"          the surface only */
+    HXU_EV_RESIZE,         /* "resize"        hxu_rect (its new local rect), the surface only */
+    HXU_EV_FRAME,          /* "frame"         hxu_frame, HXU_FRAME surfaces only */
+    HXU_EV_CLOSE,          /* "close"         to the root; unhandled, it quits */
+    HXU_EV_DPI,            /* "dpi"           float dpi, to the root */
+    HXU_EV_BUILTIN_COUNT
+};
+
+enum { HXU_PHASE_CAPTURE = 1, HXU_PHASE_TARGET = 2, HXU_PHASE_BUBBLE = 3 };
+
+typedef struct hxu_event {
+    hxu_evt      type;
+    int          phase;      /* capture (root down to the parent), target, bubble (back up) */
+    hxu_surface *target;     /* where it was sent */
+    hxu_surface *current;    /* whose handler is running */
+    void        *data;       /* the payload; pointer coordinates are local to `current` */
+    size_t       size;
+} hxu_event;
+
+enum { HXU_MOD_SHIFT = 1, HXU_MOD_CTRL = 2, HXU_MOD_ALT = 4, HXU_MOD_SUPER = 8, HXU_MOD_CAPS = 16 };
+enum { HXU_BUTTON_LEFT = 1, HXU_BUTTON_MIDDLE = 2, HXU_BUTTON_RIGHT = 3 };
+
+typedef struct {
+    hxu_unit x, y;           /* local to the surface handling it */
+    hxu_unit gx, gy;         /* in root units */
+    uint8_t  button;         /* the one that changed (down/up) */
+    uint8_t  buttons;        /* held: bit (b - 1) */
+    uint16_t mods;
+    int32_t  wheel_x, wheel_y;   /* steps; + is right / down */
+} hxu_pointer;
+
+/* Keys: printable keys are their unshifted Unicode code point ('a', '1'),
+ * the rest are below. */
+enum {
+    HXU_KEY_BACKSPACE = 8, HXU_KEY_TAB = 9, HXU_KEY_ENTER = 13, HXU_KEY_ESCAPE = 27,
+    HXU_KEY_SPACE = 32, HXU_KEY_DELETE = 127,
+    HXU_KEY_LEFT = 0x40000001, HXU_KEY_RIGHT, HXU_KEY_UP, HXU_KEY_DOWN,
+    HXU_KEY_HOME, HXU_KEY_END, HXU_KEY_PAGE_UP, HXU_KEY_PAGE_DOWN, HXU_KEY_INSERT,
+    HXU_KEY_SHIFT, HXU_KEY_CTRL, HXU_KEY_ALT, HXU_KEY_SUPER,
+    HXU_KEY_F1 = 0x40000101          /* .. HXU_KEY_F1 + 11 */
+};
+typedef struct { uint32_t key; uint32_t scancode; uint16_t mods; uint8_t repeat; } hxu_key;
+typedef struct { char utf8[8]; } hxu_text;
+typedef struct { uint32_t frame; uint32_t dt_us; uint64_t time_us; } hxu_frame;
+
+/* A handler returns nonzero to consume the event (it stops travelling). */
+typedef int  (*hxu_handler)(hxu_surface *s, hxu_event *e);
+typedef void (*hxu_draw_fn)(hxu_surface *s, hxu_canvas *c);
+/* Optional exact hit test, local units; return nonzero if (x, y) is "in". */
+typedef int  (*hxu_hit_fn)(hxu_surface *s, hxu_unit x, hxu_unit y);
+
+/* ---- surfaces ------------------------------------------------------------- */
+typedef struct {
+    const char *name;        /* path component for the recorder; copied */
+    hxu_anchor  anchor;
+    hxu_unit    l, t, r, b;  /* offsets from the anchor lines */
+    hxu_unit    design_w, design_h;   /* HXU_SCALE_LOCK: the size the content is laid out at */
+    uint32_t    flags;
+    hxu_draw_fn draw;
+    hxu_handler on;
+    hxu_hit_fn  hit;
+    void       *user;
+} hxu_surface_desc;
+
+/* How a surface is shown on top of its layout: for animation. Scaling is
+ * about the surface's centre. */
+typedef struct {
+    hxu_unit  dx, dy;        /* moved by */
+    float     scale;         /* 1 = as laid out */
+    float     alpha;         /* 0..1, multiplies with the parent's */
+    hxu_color tint;          /* multiplies colours; 0xFFFFFFFF = none */
+} hxu_visual;
+
+hxu_surface *hxu_root(hxu *ui);
+hxu_surface *hxu_surface_new(hxu_surface *parent, const hxu_surface_desc *d);
+void         hxu_surface_free(hxu_surface *s);           /* with its children */
+hxu         *hxu_surface_ui(const hxu_surface *s);
+void        *hxu_user(const hxu_surface *s);
+const char  *hxu_name(const hxu_surface *s);
+hxu_surface *hxu_parent(const hxu_surface *s);
+hxu_surface *hxu_child(const hxu_surface *s, const char *name);   /* by name, direct children */
+hxu_surface *hxu_find(hxu *ui, const char *path);                /* "/panel/ok" */
+
+void     hxu_set_handler(hxu_surface *s, hxu_handler on);   /* e.g. on the root */
+void     hxu_set_draw(hxu_surface *s, hxu_draw_fn draw);
+void     hxu_set_user(hxu_surface *s, void *user);
+/* root units (hxu_pointer.gx/gy) to s's local units, through every transform */
+void     hxu_to_local(const hxu_surface *s, hxu_unit gx, hxu_unit gy, hxu_unit *x, hxu_unit *y);
+void     hxu_set_anchor(hxu_surface *s, hxu_anchor a, hxu_unit l, hxu_unit t, hxu_unit r, hxu_unit b);
+void     hxu_set_flags(hxu_surface *s, uint32_t set, uint32_t clear);
+uint32_t hxu_flags(const hxu_surface *s);
+uint32_t hxu_state(const hxu_surface *s);        /* flags with the HXU_INHERITED ones of all ancestors */
+void     hxu_set_visual(hxu_surface *s, const hxu_visual *v);
+hxu_visual hxu_get_visual(const hxu_surface *s);
+hxu_rect hxu_bounds(const hxu_surface *s);       /* local: {0, 0, w, h} */
+hxu_rect hxu_layout_rect(const hxu_surface *s);  /* in the parent's units, as laid out */
+void     hxu_raise(hxu_surface *s);              /* last child: drawn on top, hit first */
+void     hxu_lower(hxu_surface *s);
+void     hxu_invalidate(hxu_surface *s);         /* draw it again */
+
+void hxu_focus(hxu_surface *s);                  /* NULL: none */
+hxu_surface *hxu_focused(hxu *ui);
+void hxu_capture(hxu_surface *s);                /* pointer events go here until release; NULL: none */
+
+/* Send an event now: capture, target, bubble. Returns nonzero if consumed. */
+int     hxu_emit(hxu_surface *target, hxu_evt type, void *data, size_t size);
+hxu_evt hxu_event_id(hxu *ui, const char *name);           /* 0 if the table is full */
+const char *hxu_event_name(hxu *ui, hxu_evt type);
+
+/* ---- the UI ---------------------------------------------------------------- */
+enum {
+    HXU_WIN_UNDECORATED = 1,  /* no system frame: draw your own, see hxu_window_begin_move */
+    HXU_WIN_FULLSCREEN  = 2,
+    HXU_WIN_FIXED_SIZE  = 4
+};
+
+typedef struct {
+    const char *title;
+    hxu_unit    width, height;   /* the window, in units (HXU_DP) */
+    uint32_t    flags;           /* HXU_WIN_* */
+    hxu_color   background;      /* the root's clear colour */
+    float       dpi;             /* 0 = the system's (HXU_DPI in the environment overrides) */
+    uint32_t    max_events;      /* interned event names, default 256 */
+    uint32_t    queue;           /* hxu_post slots, a power of two, default 256 */
+} hxu_desc;
+
+hxu  *hxu_open(const hxu_desc *d);     /* NULL if there is no display */
+void  hxu_close(hxu *ui);
+int   hxu_run(hxu *ui);                /* until hxu_quit; returns its code */
+int   hxu_step(hxu *ui, int wait);     /* one frame; wait: block until there is something to do. 0 = quitting */
+void  hxu_quit(hxu *ui, int code);
+float hxu_dpi(const hxu *ui);
+float hxu_px_per_unit(const hxu *ui);
+uint32_t hxu_frame_count(const hxu *ui);
+uint64_t hxu_time_us(const hxu *ui);
+
+/* Draw the current frame now and read it back: w_px * h_px pixels,
+ * 0xAARRGGBB, top row first. -1 if the renderer can't. */
+int  hxu_screenshot(hxu *ui, uint32_t *argb);
+void hxu_size_px(const hxu *ui, int *w, int *h);
+
+void hxu_window_title(hxu *ui, const char *title);
+void hxu_window_begin_move(hxu *ui);                /* from a pointer.down on your title bar */
+enum { HXU_EDGE_LEFT = 1, HXU_EDGE_RIGHT = 2, HXU_EDGE_TOP = 4, HXU_EDGE_BOTTOM = 8 };
+void hxu_window_begin_resize(hxu *ui, int edges);
+
+/* ---- threads ------------------------------------------------------------- */
+int  hxu_post(hxu *ui, void (*fn)(hxu *ui, void *arg), void *arg);   /* any thread; -1 if full */
+void hxu_lock(hxu *ui);                                            /* any other thread */
+void hxu_unlock(hxu *ui);
+
+/* ---- input -----------------------------------------------------------------
+ * The platform feeds input here; so can a bare-metal host (USB HID) or a
+ * test. Pixel coordinates are the window's. */
+void hxu_feed_pointer(hxu *ui, hxu_evt type, float x_px, float y_px, int button, uint16_t mods);
+void hxu_feed_wheel(hxu *ui, float x_px, float y_px, int32_t dx, int32_t dy, uint16_t mods);
+void hxu_feed_key(hxu *ui, hxu_evt type, uint32_t key, uint32_t scancode, uint16_t mods, int repeat);
+void hxu_feed_text(hxu *ui, const char *utf8);
+void hxu_feed_resize(hxu *ui, int w_px, int h_px);
+void hxu_feed_dpi(hxu *ui, float dpi);
+
+/* ---- drawing (in the surface's local units) -------------------------------- */
+void hxu_fill(hxu_canvas *c, hxu_rect r, hxu_unit radius, hxu_color color);
+void hxu_stroke(hxu_canvas *c, hxu_rect r, hxu_unit radius, hxu_unit width, hxu_color color);
+void hxu_draw_image(hxu_canvas *c, hxu_image *img, hxu_rect r, hxu_color tint);
+hxu_surface *hxu_canvas_surface(const hxu_canvas *c);
+
+hxu_image *hxu_image_new(hxu *ui, int w, int h, const uint32_t *argb);   /* 0xAARRGGBB rows */
+void       hxu_image_free(hxu_image *img);
+
+/* ---- the recorder ------------------------------------------------------------
+ * Records presses, releases, drags, wheel, keys and text as lines of text,
+ * each against the surface it went to (by path) at a fraction of its size,
+ * by frame number. A replay finds the same surfaces in whatever layout,
+ * size and DPI it runs at. Hover is not recorded.
+ *
+ *   # hxui 1
+ *   12 down /panel/ok 0.5 0.5 1
+ *   14 up /panel/ok 0.5 0.5 1
+ *   20 drag /slider/knob 0.6 0.5
+ *   30 key down 97 0 0
+ *   30 text 61
+ *   40 glide /canvas 0.1 0.1 0.9 0.8 30 1 0.5 0.0    (synthesised: from, to,
+ *        frames, button, optional curve control point; eased in and out)
+ */
+typedef void (*hxu_write_fn)(void *ctx, const char *line);   /* one line, no newline */
+void hxu_record_start(hxu *ui, hxu_write_fn write, void *ctx);
+void hxu_record_stop(hxu *ui);
+/* Replay a script (copied). Its events run from the next frame on, as
+ * input does. Returns the number of lines that didn't parse. */
+int  hxu_replay(hxu *ui, const char *script);
+int  hxu_replaying(const hxu *ui);
+int  hxu_replay_missed(const hxu *ui);   /* events whose surface wasn't found */
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* HXUI_H */

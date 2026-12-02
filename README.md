@@ -1,0 +1,161 @@
+# hxui
+
+A small GUI library in C11, built from two ideas: **surfaces** and **events**.
+
+A surface is a rectangle in a tree. Anchors place it, your callback draws it, and your handler gets its events, which are identified by name. There are no widgets and no fixed list of events: a button is a surface whose handler turns `pointer.down`/`pointer.up` into an event of your own, which bubbles up to whoever cares. Window frames are surfaces too.
+
+It draws with OpenGL ES 2.0, which also runs on a Raspberry Pi Zero's VideoCore IV. It builds from source with no external headers. Milestone 1 is about 38 KB of code at `-Os`.
+
+![the demo](docs/demo.png)
+
+## Use
+
+Add `include/` to your include path and compile `src/hxu_core.c`, `src/hxu_record.c` and one platform:
+
+| Platform | Files | Link |
+|---|---|---|
+| X11 + EGL + GLES2 | `src/plat_x11.c src/gfx_gles2.c` | `-ldl -lpthread` |
+| headless (tests) | `src/plat_null.c` | `-lpthread` |
+
+X11, EGL and GLES are loaded at runtime, so no development packages are needed to build.
+
+```c
+#include "hxui.h"
+
+static hxu_evt CLICK;
+
+static void draw_btn(hxu_surface *s, hxu_canvas *c) {
+    hxu_fill(c, hxu_bounds(s), HXU_DP(8), HXU_RGB(90, 160, 255));
+}
+
+static int on_btn(hxu_surface *s, hxu_event *e) {
+    if (e->type == HXU_EV_POINTER_UP && e->phase == HXU_PHASE_TARGET)
+        hxu_emit(s, CLICK, NULL, 0);                 /* ours; it bubbles */
+    return 0;
+}
+
+int main(void) {
+    hxu *ui = hxu_open(&(hxu_desc){ .title = "hi", .width = HXU_DP(320), .height = HXU_DP(200) });
+    CLICK = hxu_event_id(ui, "button.click");
+    hxu_surface_new(hxu_root(ui), &(hxu_surface_desc){
+        .name = "ok", .anchor = HXU_PIN(0.5, 0.5),                 /* centred... */
+        .l = HXU_DP(-40), .t = HXU_DP(-16), .r = HXU_DP(40), .b = HXU_DP(16),   /* ...80 x 32 dp */
+        .draw = draw_btn, .on = on_btn });
+    return hxu_run(ui);
+}
+```
+
+## The pieces
+
+### Units and DPI
+
+- `hxu_unit` is fixed point: 1 dp (1/96 inch) is `1 << HXU_GRAIN` units. The grain is 4 by default (1/16 dp) and is a compile-time define, so unit arithmetic uses shifts.
+- The platform's DPI converts units to pixels. It comes from `Xft.dpi` on X11, `hxu_desc.dpi`, or `HXU_DPI` in the environment.
+- Layout, events and the recorder all work in units, so a UI looks and behaves the same at any DPI.
+
+### Anchors
+
+Each edge sits at a fraction of the parent's size plus an offset:
+- Equal fractions **pin** the surface to a point (`HXU_PIN`), so it keeps its size.
+- Different fractions **stretch** it with the parent (`HXU_STRETCH`, `HXU_STRETCH_H`, `HXU_STRETCH_V`). Any mix of pinned and stretched works per axis.
+- `HXU_SCALE_LOCK` lays the content out at a design size and scales it uniformly to fit, centered.
+
+### Events
+
+- **Built-in events** have fixed numbers: pointer down/up/move, wheel, enter/leave, keys, text, focus/blur, resize, frame, close and dpi.
+- **Your own events** come from `hxu_event_id(ui, "my.event")`.
+- **Travel:** an event travels from the root down to the target's parent (capture), then to the target, then back up (bubble). A handler that returns nonzero stops it.
+- **Pointer coordinates** are converted to each handler's own local units.
+- **Pressing** captures the pointer to that surface until release.
+- **Focus:** pressing a `HXU_FOCUSABLE` surface, or anything inside one, gives it the keys.
+
+### States
+
+These are inherited, so setting one on a parent covers everything inside it:
+
+| Flag | Drawn | Input |
+|---|---|---|
+| `HXU_HIDDEN` | no | no |
+| `HXU_GRAYED` | desaturated and dimmed (in the shader) | no |
+| `HXU_DISABLED` | normally | no |
+
+Other flags:
+- `HXU_PASS` lets the pointer through a surface.
+- A **hit function** makes non-rectangular surfaces exact, such as a round button whose corners belong to what's behind it.
+
+### Drawing
+
+- `hxu_fill`, `hxu_stroke` and `hxu_draw_image` draw in the surface's local units.
+- Shapes are anti-aliased rounded rectangles, computed exactly per pixel in the shader, and every quad goes into one batched draw call.
+- `hxu_set_visual` moves, scales (about the center), fades and tints a surface on top of its layout, for animation.
+- `HXU_FRAME` sends a `frame` event every frame while it's set.
+
+### Caching
+
+- `HXU_CACHE` draws a surface and its children into a texture once, then composites that texture until something inside changes.
+- The cache is drawn at the surface's resolution before its animation scale, so animating its scale doesn't redraw it.
+- This is what keeps a busy screen cheap on a Pi's limited fill rate.
+
+### The loop
+
+- `hxu_run` draws only when something changed, and blocks when nothing did. The demo uses 0.04 s of CPU over 3 seconds idle.
+- `hxu_step(ui, 0)` runs one frame, for embedding hxui in a loop you control.
+- Swaps are synced to vsync.
+
+### Threads
+
+- The thread that opened the UI owns the tree.
+- From any other thread, `hxu_post(ui, fn, arg)` runs `fn` on the owner thread at the next frame.
+- `hxu_lock`/`hxu_unlock` gives direct access. It waits until the owner is between frames (waiting for vsync or input), and the owner never holds the lock while it waits.
+
+### Custom window frames
+
+- `HXU_WIN_UNDECORATED` removes the system frame.
+- From your title bar's `pointer.down`, call `hxu_window_begin_move(ui)`; from a grip, `hxu_window_begin_resize(ui, edges)`. The window manager then does the actual move or resize, with snapping and the rest.
+
+### The recorder
+
+`hxu_record_start` writes each press, release, drag, wheel step, key and character as a line of text. Each line names the surface it went to by path and the position as a fraction of that surface's size. Hover isn't recorded.
+
+```
+# hxui 1
+1 down /side/ok 0.5 0.5 1 0
+4 drag /canvas 0.2002 0.2
+8 up /canvas 0.6001 0.6 1 0
+9 key down 120 53 0 0
+9 text 78
+12 glide /panel/track 0.1 0.5 0.8 0.5 20 1 0.45 0.2
+```
+
+- `hxu_replay` finds each surface by path in the layout as it is now. A recording made at 96 dpi in a small window replays exactly at 144 dpi in a large one; `tests/core.c` checks this.
+- **`glide`** synthesizes a drag: start and end point, a number of frames, an optional curve control point, eased in and out.
+- **`hxu_screenshot`** renders the frame and reads it back, for golden images.
+
+## Tests
+
+```
+make test    # core: headless, under address + UB sanitizers; gl: the GPU, read back
+make tsan    # the core's threading under ThreadSanitizer
+make demo    # builds the demo and runs its replay self-test
+```
+
+| Test | Count | What |
+|---|---|---|
+| `tests/core.c` | 53 checks | layout and resizing, DPI, dispatch order, custom events, graying, hidden, round hit tests, capture, focus, what gets drawn (gray, alpha, clipping), cache reuse, freeing a surface from its own handler, posts and the lock from 3 threads, record at 96 dpi and replay at 144 dpi, glides |
+| `tests/gl.c` | 18 checks | real GPU output, read back: fill colors and exact edges, rounded corners and their anti-aliasing, strokes, clipping, gray, alpha, images, cached = uncached pixel for pixel, 192 dpi |
+| `demo --selftest` | | replays a script through the demo's own buttons and slider and checks the state it leaves |
+
+## Status
+
+Milestone 1, tested on X11 (Cinnamon, AMD with Mesa).
+
+**Coming next:**
+- **Text.** `stb_truetype` (public domain), vendored as source, with a glyph atlas.
+- **A software renderer** for boards without a GPU (RV1106-class Rockchip), and an RGA (Rockchip's 2D unit) path where there is one.
+- **Pi platforms:** KMS/DRM with GBM, and Circle on bare metal.
+- **Win32 + WGL.**
+- **Transparent (ARGB) windows.**
+- **An input method** (xkbcommon) for text beyond Latin-1.
+- **Audio** through [hxmix](https://github.com/MicrogarbageLabs/hxmix) as `audio_init`.
+
+CC0.
