@@ -4,13 +4,13 @@ A small GUI library in C11, built from two ideas: **surfaces** and **events**.
 
 A surface is a rectangle in a tree. Anchors place it, your callback draws it, and your handler gets its events, which are identified by name. There are no widgets and no fixed list of events: a button is a surface whose handler turns `pointer.down`/`pointer.up` into an event of your own, which bubbles up to whoever cares. Window frames are surfaces too.
 
-It draws with OpenGL ES 2.0, which also runs on a Raspberry Pi Zero's VideoCore IV. It builds from source with no external headers. Milestone 1 is about 38 KB of code at `-Os`.
+It draws with OpenGL ES 2.0, which also runs on a Raspberry Pi Zero's VideoCore IV and on Rockchip's Mali GPUs. It builds from source with no external headers. The whole engine, text included, is about 63 KB of code at `-Os`.
 
 ![the demo](docs/demo.png)
 
 ## Use
 
-Add `include/` to your include path and compile `src/hxu_core.c`, `src/hxu_record.c` and one platform:
+Add `include/` to your include path and compile `src/hxu_core.c`, `src/hxu_record.c`, `src/hxu_text.c` and one platform, and link `-lm`:
 
 | Platform | Files | Link |
 |---|---|---|
@@ -90,6 +90,24 @@ Other flags:
 - `hxu_set_visual` moves, scales (about the center), fades and tints a surface on top of its layout, for animation.
 - `HXU_FRAME` sends a `frame` event every frame while it's set.
 
+### Text
+
+Text comes from TrueType/OpenType fonts through [stb_truetype](https://github.com/nothings/stb), which is vendored unmodified in `src/third_party` (v1.28, commit `9f755b6`, public domain or MIT).
+
+```c
+hxu_font *f = hxu_font_new(ui, ttf_bytes, ttf_size, 0);   /* your bytes; they must outlive the font */
+hxu_font_fallback(f, symbols);                             /* characters f lacks */
+hxu_draw_text(c, f, HXU_DP(15), x, baseline, "Héllo", -1, HXU_RGB(235, 238, 245));
+hxu_text_metrics m = hxu_text_measure(f, HXU_DP(15), "Héllo", -1);   /* width, ascent, descent */
+int caret = hxu_text_index(f, HXU_DP(15), "Héllo", -1, click_x);     /* nearest byte boundary */
+```
+
+- **Sizes** are em sizes in units, so text follows the DPI. Measuring doesn't depend on the DPI.
+- **The glyph texture** is one coverage-only texture at 1 byte per pixel (`hxu_desc.glyph_atlas`; 512×512 = 256 KB by default). Glyphs are added on first use at quarter-pixel positions for even spacing. When it fills, it's cleared and refilled.
+- **Text draws through the same batch** as shapes, so it takes alpha, tint and gray like everything else.
+- **Input is UTF-8.** A bad byte draws as a replacement character instead of ending the string.
+- **Kerning** comes from the font's kern table. There's no shaping, so Arabic or Indic scripts won't join correctly.
+
 ### Caching
 
 - `HXU_CACHE` draws a surface and its children into a texture once, then composites that texture until something inside changes.
@@ -134,7 +152,7 @@ Other flags:
 ## Tests
 
 ```
-make test    # core: headless, under address + UB sanitizers; gl: the GPU, read back
+make test    # core and text: headless, under address + UB sanitizers; gl: the GPU, read back
 make tsan    # the core's threading under ThreadSanitizer
 make demo    # builds the demo and runs its replay self-test
 ```
@@ -142,17 +160,17 @@ make demo    # builds the demo and runs its replay self-test
 | Test | Count | What |
 |---|---|---|
 | `tests/core.c` | 53 checks | layout and resizing, DPI, dispatch order, custom events, graying, hidden, round hit tests, capture, focus, what gets drawn (gray, alpha, clipping), cache reuse, freeing a surface from its own handler, posts and the lock from 3 threads, record at 96 dpi and replay at 144 dpi, glides |
-| `tests/gl.c` | 18 checks | real GPU output, read back: fill colors and exact edges, rounded corners and their anti-aliasing, strokes, clipping, gray, alpha, images, cached = uncached pixel for pixel, 192 dpi |
-| `demo --selftest` | | replays a script through the demo's own buttons and slider and checks the state it leaves |
+| `tests/text.c` | 20 checks | measuring and linear scaling, carets through multi-byte UTF-8, bad bytes, a quad per visible glyph, cache hits, a 64-px atlas overflowing, fallback fonts and loops |
+| `tests/gl.c` | 23 checks | real GPU output, read back: fill colors and exact edges, rounded corners and their anti-aliasing, strokes, clipping, gray, alpha, images, text stems and their anti-aliased edges, grayed text, cached = uncached pixel for pixel, 192 dpi |
+| `demo --selftest` | | replays a script through the demo's own buttons, slider and text field and checks the state it leaves |
 
 ## Status
 
-Milestone 1, tested on X11 (Cinnamon, AMD with Mesa).
+Milestones 1 and 2 (text), tested on X11 (Cinnamon, AMD with Mesa).
 
 **Coming next:**
-- **Text.** `stb_truetype` (public domain), vendored as source, with a glyph atlas.
-- **A software renderer** for boards without a GPU (RV1106-class Rockchip), and an RGA (Rockchip's 2D unit) path where there is one.
-- **Pi platforms:** KMS/DRM with GBM, and Circle on bare metal.
+- **KMS/DRM with GBM:** full screen without X, for a Pi or a Rockchip board running a minimal Linux (Mali through Panfrost).
+- **Circle on bare metal** for the Pi Zero.
 - **Win32 + WGL.**
 - **Transparent (ARGB) windows.**
 - **An input method** (xkbcommon) for text beyond Latin-1.

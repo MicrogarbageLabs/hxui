@@ -44,6 +44,7 @@ typedef struct hxu         hxu;          /* one UI: a window (or a screen) and i
 typedef struct hxu_surface hxu_surface;
 typedef struct hxu_canvas  hxu_canvas;
 typedef struct hxu_image   hxu_image;
+typedef struct hxu_font    hxu_font;
 typedef int32_t  hxu_unit;
 typedef uint32_t hxu_color;              /* 0xAARRGGBB, not premultiplied */
 typedef uint32_t hxu_evt;
@@ -221,6 +222,7 @@ typedef struct {
     float       dpi;             /* 0 = the system's (HXU_DPI in the environment overrides) */
     uint32_t    max_events;      /* interned event names, default 256 */
     uint32_t    queue;           /* hxu_post slots, a power of two, default 256 */
+    uint32_t    glyph_atlas;     /* side of the glyph texture (1 byte a pixel), a power of two, default 512 */
 } hxu_desc;
 
 hxu  *hxu_open(const hxu_desc *d);     /* NULL if there is no display */
@@ -266,6 +268,26 @@ hxu_surface *hxu_canvas_surface(const hxu_canvas *c);
 
 hxu_image *hxu_image_new(hxu *ui, int w, int h, const uint32_t *argb);   /* 0xAARRGGBB rows */
 void       hxu_image_free(hxu_image *img);
+
+/* ---- text ---------------------------------------------------------------------
+ * TrueType / OpenType (glyf outlines) through stb_truetype. Sizes are em
+ * sizes in units (HXU_DP(14) is a 14 dp font), so text follows the DPI
+ * like everything else. Glyphs are drawn on demand into one coverage
+ * texture, at quarter-pixel positions; text takes the surface's alpha,
+ * tint and gray like any other drawing. UTF-8 in; bytes < 0 = to the NUL. */
+typedef struct { hxu_unit width, ascent, descent, line_gap; } hxu_text_metrics;
+
+/* The font's bytes must outlive it (no copy). index: the face in a .ttc, else 0. */
+hxu_font *hxu_font_new(hxu *ui, const void *ttf, size_t size, int index);
+void      hxu_font_free(hxu_font *f);
+void      hxu_font_fallback(hxu_font *f, hxu_font *next);   /* characters f lacks come from next */
+
+hxu_text_metrics hxu_text_measure(hxu_font *f, hxu_unit size, const char *utf8, int bytes);
+/* The byte offset of the caret position nearest x (0 .. length). */
+int      hxu_text_index(hxu_font *f, hxu_unit size, const char *utf8, int bytes, hxu_unit x);
+/* Draw at (x, baseline) in local units; returns the advance. */
+hxu_unit hxu_draw_text(hxu_canvas *c, hxu_font *f, hxu_unit size, hxu_unit x, hxu_unit baseline,
+                       const char *utf8, int bytes, hxu_color color);
 
 /* ---- the recorder ------------------------------------------------------------
  * Records presses, releases, drags, wheel, keys and text as lines of text,

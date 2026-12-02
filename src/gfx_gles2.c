@@ -72,12 +72,14 @@ static const char *FS =
     "uniform sampler2D u_tex;\n"
     "varying vec2 v_local;\n"
     "varying vec2 v_half;\n"
-    "varying vec4 v_params;\n"   /* radius, stroke, image?, gray */
+    "varying vec4 v_params;\n"   /* radius, stroke, 0 shape / 1 image / 2 mask, gray */
     "varying vec4 v_color;\n"
     "varying vec2 v_uv;\n"
     "void main() {\n"
     "  vec4 c = v_color;\n"
-    "  if (v_params.z > 0.5) {\n"
+    "  if (v_params.z > 1.5) {\n"
+    "    c *= texture2D(u_tex, v_uv).a;\n"
+    "  } else if (v_params.z > 0.5) {\n"
     "    c *= texture2D(u_tex, v_uv);\n"
     "  } else {\n"
     "    float r = v_params.x;\n"
@@ -154,7 +156,7 @@ static void g_quad(hxu *ui, const hxu_quad *q) {
         p[0] = xs[i]; p[1] = ys[j];
         p[2] = xs[i] - cx; p[3] = ys[j] - cy;
         p[4] = hx; p[5] = hy;
-        p[6] = q->radius; p[7] = q->stroke; p[8] = img ? 1.0f : 0.0f; p[9] = q->gray;
+        p[6] = q->radius; p[7] = q->stroke; p[8] = !img ? 0.0f : q->mask ? 2.0f : 1.0f; p[9] = q->gray;
         p[10] = q->r; p[11] = q->g; p[12] = q->b; p[13] = q->a;
         p[14] = us[i]; p[15] = vs[j];
     }
@@ -187,7 +189,7 @@ static void g_end(hxu *ui) { flush(GD(ui)); }
 
 /* ---- textures and targets -------------------------------------------------------- */
 
-static GLuint make_tex(gd *d, int w, int h, const void *rgba) {
+static GLuint make_tex_fmt(gd *d, int w, int h, GLenum fmt, const void *data) {
     GLuint t;
     flush(d);
     d->gl.GenTextures(1, &t);
@@ -196,11 +198,13 @@ static GLuint make_tex(gd *d, int w, int h, const void *rgba) {
     d->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     d->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     d->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    d->gl.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    d->gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    d->gl.PixelStorei(GL_UNPACK_ALIGNMENT, fmt == GL_ALPHA ? 1 : 4);
+    d->gl.TexImage2D(GL_TEXTURE_2D, 0, (GLint)fmt, w, h, 0, fmt, GL_UNSIGNED_BYTE, data);
     d->gl.BindTexture(GL_TEXTURE_2D, d->cur_tex);
     return t;
 }
+
+static GLuint make_tex(gd *d, int w, int h, const void *rgba) { return make_tex_fmt(d, w, h, GL_RGBA, rgba); }
 
 static void *g_image_new(hxu *ui, int w, int h, const uint32_t *argb) {
     gd *d = GD(ui);
@@ -281,6 +285,29 @@ static void g_target_end(hxu *ui) {
 
 static void *g_target_image(void *t) { return &((gtarget *)t)->t; }
 
+static void *g_mask_new(hxu *ui, int w, int h) {
+    gd *d = GD(ui);
+    gtex *t = HXU_MALLOC(sizeof *t);
+    uint8_t *zero = HXU_MALLOC((size_t)w * (size_t)h);
+    if (!t || !zero) { HXU_FREE(t); HXU_FREE(zero); return NULL; }
+    memset(zero, 0, (size_t)w * (size_t)h);
+    t->tex = make_tex_fmt(d, w, h, GL_ALPHA, zero);
+    t->w = w; t->h = h;
+    HXU_FREE(zero);
+    return t;
+}
+
+static void g_mask_update(hxu *ui, void *m, int x, int y, int w, int h, const uint8_t *a) {
+    gd *d = GD(ui);
+    gtex *t = m;
+    d->gl.BindTexture(GL_TEXTURE_2D, t->tex);
+    d->gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    d->gl.TexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_ALPHA, GL_UNSIGNED_BYTE, a);
+    d->gl.BindTexture(GL_TEXTURE_2D, d->cur_tex);
+}
+
+static void g_flush(hxu *ui) { flush(GD(ui)); }
+
 static int g_read(hxu *ui, uint32_t *argb) {
     gd *d = GD(ui);
     int w = d->frame.w, h = d->frame.h;
@@ -300,7 +327,8 @@ static int g_read(hxu *ui, uint32_t *argb) {
 
 const hxu_gfx hxu_gles2 = {
     "gles2", g_begin, g_end, g_quad, g_scissor, g_image_new, g_image_free,
-    g_target_new, g_target_free, g_target_begin, g_target_end, g_target_image, g_read
+    g_target_new, g_target_free, g_target_begin, g_target_end, g_target_image, g_read,
+    g_mask_new, g_mask_update, g_image_free, g_flush
 };
 
 /* ---- setting up ------------------------------------------------------------------ */

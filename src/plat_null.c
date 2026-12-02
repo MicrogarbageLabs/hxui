@@ -70,9 +70,23 @@ static void g_target_end(hxu *ui) {
 }
 static void *g_target_image(void *t) { return t; }
 
+static void *g_mask_new(hxu *ui, int w, int h) {
+    (void)ui;
+    int *m = HXU_MALLOC(sizeof(int) * 3);
+    if (m) { m[0] = -1; m[1] = w; m[2] = h; }
+    return m;
+}
+static void g_mask_update(hxu *ui, void *m, int x, int y, int w, int h, const uint8_t *a) {
+    (void)m; (void)x; (void)y; (void)w; (void)h; (void)a;
+    ND(ui)->log.mask_updates++;
+}
+static void g_mask_free(hxu *ui, void *m) { (void)ui; HXU_FREE(m); }
+static void g_flush(hxu *ui) { (void)ui; }
+
 static const hxu_gfx null_gfx = {
     "null", g_begin, g_end, g_quad, g_scissor, g_image_new, g_image_free,
-    g_target_new, g_target_free, g_target_begin, g_target_end, g_target_image, NULL
+    g_target_new, g_target_free, g_target_begin, g_target_end, g_target_image, NULL,
+    g_mask_new, g_mask_update, g_mask_free, g_flush
 };
 
 static int p_open(hxu *ui, const hxu_desc *d) {

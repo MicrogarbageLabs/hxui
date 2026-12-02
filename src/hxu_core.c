@@ -538,15 +538,6 @@ void hxu_feed_dpi(hxu *ui, float dpi) {
 
 /* ---- drawing ------------------------------------------------------------------- */
 
-struct hxu_canvas {
-    hxu         *ui;
-    hxu_surface *s;
-    float        ox, oy, sc;   /* target px of local (0, 0); px per unit */
-    float        alpha;
-    hxu_color    tint;
-    float        gray;
-};
-
 typedef struct {
     float     ax, ay, m;       /* target px = (window px - a) * m */
     float     alpha;
@@ -869,6 +860,7 @@ void hxu_close(hxu *ui) {
     bury(ui);
     destroy(ui->root);                     /* and everything under it */
     hxu__rec_free(ui);
+    hxu__text_free(ui);
     for (uint32_t i = 0; i < ui->nnames; i++) HXU_FREE(ui->names[i]);
     HXU_FREE(ui->names);
     HXU_FREE(ui->q);

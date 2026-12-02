@@ -33,6 +33,11 @@ static void draw_ring(hxu_surface *s, hxu_canvas *c) { hxu_stroke(c, hxu_bounds(
 static void draw_blue(hxu_surface *s, hxu_canvas *c) { hxu_fill(c, hxu_bounds(s), 0, HXU_RGB(0, 0, 255)); }
 static void draw_half(hxu_surface *s, hxu_canvas *c) { hxu_fill(c, hxu_bounds(s), 0, HXU_RGBA(255, 255, 255, 128)); }
 static hxu_image *img;
+static hxu_font *font;
+static void draw_text(hxu_surface *s, hxu_canvas *c) {
+    (void)s;
+    if (font) hxu_draw_text(c, font, HXU_DP(24), HXU_DP(10), HXU_DP(30), "HXUI text", -1, HXU_RGB(255, 60, 60));
+}
 static void draw_img(hxu_surface *s, hxu_canvas *c) { hxu_draw_image(c, img, hxu_bounds(s), 0); }
 
 static void scene(hxu *ui) {
@@ -51,6 +56,8 @@ static void scene(hxu *ui) {
     uint32_t pix[4] = { 0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFFFFu };
     img = hxu_image_new(ui, 2, 2, pix);
     S("img", 210, 100, 250, 140, draw_img, 0);
+    S("text", 0, 160, 130, 200, draw_text, 0);
+    S("gtext", 130, 160, 260, 200, draw_text, HXU_GRAYED);
 #undef S
 }
 
@@ -63,9 +70,15 @@ static void write_ppm(const char *path) {
 }
 
 static hxu *run(float dpi) {
-    hxu *ui = hxu_open(&(hxu_desc){ .title = "hxui gl test", .width = HXU_DP(260), .height = HXU_DP(160),
+    hxu *ui = hxu_open(&(hxu_desc){ .title = "hxui gl test", .width = HXU_DP(260), .height = HXU_DP(200),
                                     .background = HXU_RGB(16, 16, 16), .dpi = dpi, .flags = HXU_WIN_FIXED_SIZE });
     if (!ui) { printf("gl: no display, skipped\n"); exit(0); }
+    static void *ttf; static size_t ttf_n;
+    if (!ttf) {
+        FILE *f = fopen("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "rb");
+        if (f) { fseek(f, 0, SEEK_END); ttf_n = (size_t)ftell(f); fseek(f, 0, SEEK_SET); ttf = malloc(ttf_n); ttf_n = fread(ttf, 1, ttf_n, f); fclose(f); }
+    }
+    font = ttf ? hxu_font_new(ui, ttf, ttf_n, 0) : NULL;
     scene(ui);
     for (int i = 0; i < 3; i++) hxu_step(ui, 0);
     hxu_size_px(ui, &W, &H);
@@ -76,7 +89,7 @@ static hxu *run(float dpi) {
 
 int main(int argc, char **argv) {
     hxu *ui = run(96);
-    CHECK(W == 260 && H == 160, "window %dx%d", W, H);
+    CHECK(W == 260 && H == 200, "window %dx%d", W, H);
     CHECK(near(at(2, 2), 16, 16, 16, 0), "background %d %d %d", RGBP(at(2, 2)));
     CHECK(near(at(35, 25), 255, 0, 0, 0), "red fill %d %d %d", RGBP(at(35, 25)));
     CHECK(near(at(10, 10), 255, 0, 0, 0) && near(at(59, 39), 255, 0, 0, 0), "red's corner pixels are in");
@@ -97,13 +110,30 @@ int main(int argc, char **argv) {
     CHECK(near(at(212, 102), 255, 0, 0, 8) && near(at(248, 102), 0, 255, 0, 8) && near(at(212, 138), 0, 0, 255, 8),
           "image corners: %d %d %d / %d %d %d / %d %d %d", RGBP(at(212, 102)), RGBP(at(248, 102)), RGBP(at(212, 138)));
 
+    /* text: the H's left stem (column 13, up from the baseline row 189) is solid text colour with
+       an anti-aliased column beside it; nothing below the baseline; the grayed copy is gray */
+    if (font) {
+        int solid = 0, red_max = 0;
+        for (int y = 176; y < 188; y++) { uint32_t c = at(13, y); solid += near(c, 255, 60, 60, 12); }
+        CHECK(R_(at(12, 184)) > 40 && R_(at(12, 184)) < 240, "the stem's edge is anti-aliased: %d", R_(at(12, 184)));
+        for (int x = 0; x < 130; x++) for (int y = 160; y < 200; y++) if (R_(at(x, y)) > red_max) red_max = R_(at(x, y));
+        CHECK(solid >= 10, "the H stem is solid text colour (%d of 12 rows)", solid);
+        CHECK(near(at(60, 197), 16, 16, 16, 0), "nothing below the baseline where no letter descends: %d %d %d", RGBP(at(60, 197)));
+        int grays = 0, colored = 0;
+        for (int x = 130; x < 260; x++) for (int y = 160; y < 200; y++) {
+            uint32_t c = at(x, y);
+            if (R_(c) > 40) { if (abs(R_(c) - G_(c)) < 4 && abs(G_(c) - B_(c)) < 4) grays++; else colored++; }
+        }
+        CHECK(grays > 100 && colored == 0, "grayed text is all gray (%d gray px, %d coloured)", grays, colored);
+    } else printf("gl: no DejaVu Sans, text checks skipped\n");
+
     /* the same scene with every surface cached: the same pixels */
     uint32_t *plain = malloc(sizeof(uint32_t) * (size_t)W * (size_t)H);
     memcpy(plain, px, sizeof(uint32_t) * (size_t)W * (size_t)H);
     if (argc > 1) write_ppm(argv[1]);
     for (hxu_surface *s = hxu_find(ui, "/red"); s; s = NULL) (void)s;
-    const char *names[] = { "/red", "/round", "/ring", "/clip", "/gray", "/half", "/img" };
-    for (int i = 0; i < 7; i++) hxu_set_flags(hxu_find(ui, names[i]), HXU_CACHE, 0);
+    const char *names[] = { "/red", "/round", "/ring", "/clip", "/gray", "/half", "/img", "/text", "/gtext" };
+    for (int i = 0; i < 9; i++) hxu_set_flags(hxu_find(ui, names[i]), HXU_CACHE, 0);
     hxu_step(ui, 0);
     hxu_screenshot(ui, px);
     int diff = 0, maxd = 0;
@@ -114,15 +144,26 @@ int main(int argc, char **argv) {
     }
     CHECK(diff == 0, "cached matches uncached: %d pixels differ (max %d)", diff, maxd);
     hxu_image_free(img);
+    hxu_font_free(font);
     hxu_close(ui);
     free(plain);
 
     /* 192 dpi: twice the pixels, the same picture */
     ui = run(192);
-    CHECK(W == 520 && H == 320, "192 dpi window %dx%d", W, H);
+    CHECK(W == 520 && H == 400, "192 dpi window %dx%d", W, H);
     CHECK(near(at(70, 50), 255, 0, 0, 0) && near(at(19, 50), 16, 16, 16, 0) && near(at(20, 50), 255, 0, 0, 0),
           "red at twice the scale: %d %d %d", RGBP(at(19, 50)));
+    if (font) {
+        int best = 0;
+        for (int x = 20; x < 34; x++) {
+            int solid = 0;
+            for (int y = 352; y < 376; y++) solid += near(at(x, y), 255, 60, 60, 12);
+            if (solid > best) best = solid;
+        }
+        CHECK(best >= 22, "text at 192 dpi: the H stem is twice as tall (%d of 24 rows)", best);
+    }
     hxu_image_free(img);
+    hxu_font_free(font);
     hxu_close(ui);
     free(px);
     printf(fails ? "gl: %d of %d FAILED\n" : "gl: %d checks ok\n", fails ? fails : checks, checks);

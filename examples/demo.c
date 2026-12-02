@@ -10,6 +10,9 @@
  *    record input to demo.rec and replay it
  *  - anchors: the tiles keep their share of the panel, the slider
  *    stretches, the badge is scale-locked
+ *  - text: labels, a live value, and a text field (click it and type)
+ *
+ *  The font is DejaVu Sans from the system, or HXU_FONT=/path/to.ttf.
  *
  *  Keys: Esc quits, g grays, r records, p replays.
  *    demo --shot out.ppm     draw, save a screenshot, exit
@@ -33,15 +36,24 @@ static hxu_evt EV_CLICK;
 static hxu_surface *panel, *track, *knob;
 static float slider = 0.3f;
 static int clicks_seen;
+static hxu_font *font;
+
+/* text centred in a rect, if there's a font */
+static void label(hxu_canvas *c, hxu_rect r, hxu_unit size, const char *t, hxu_color col) {
+    if (!font) return;
+    hxu_text_metrics m = hxu_text_measure(font, size, t, -1);
+    hxu_draw_text(c, font, size, r.x + (r.w - m.width) / 2, r.y + (r.h + m.ascent - m.descent) / 2, t, -1, col);
+}
 
 /* ---- a button: any surface whose user data is this ------------------------------ */
-typedef struct { hxu_color color; float scale, target; int hover, id; } button;
+typedef struct { hxu_color color; float scale, target; int hover, id; const char *text; } button;
 
 static void draw_button(hxu_surface *s, hxu_canvas *c) {
     button *b = hxu_user(s);
     hxu_rect r = hxu_bounds(s);
     hxu_fill(c, r, HXU_DP(8), b->hover ? (b->color | 0x00202020u) : b->color);
     if (b->hover) hxu_stroke(c, r, HXU_DP(8), HXU_DP(2), HXU_RGBA(255, 255, 255, 110));
+    if (b->text) label(c, r, HXU_DP(16), b->text, HXU_RGB(250, 250, 252));
 }
 
 static void animate(hxu_surface *s, float target) {
@@ -74,9 +86,10 @@ static int on_button(hxu_surface *s, hxu_event *e) {
 }
 
 static hxu_surface *make_button(hxu_surface *parent, const char *name, hxu_anchor a, hxu_unit l, hxu_unit t,
-                                hxu_unit r, hxu_unit b, hxu_color color, int id, hxu_draw_fn draw, hxu_hit_fn hit) {
+                                hxu_unit r, hxu_unit b, hxu_color color, int id, hxu_draw_fn draw, hxu_hit_fn hit,
+                                const char *text) {
     button *st = calloc(1, sizeof *st);
-    st->color = color; st->scale = st->target = 1; st->id = id;
+    st->color = color; st->scale = st->target = 1; st->id = id; st->text = text;
     return hxu_surface_new(parent, &(hxu_surface_desc){ .name = name, .anchor = a, .l = l, .t = t, .r = r, .b = b,
                                                         .draw = draw ? draw : draw_button, .on = on_button,
                                                         .hit = hit, .user = st });
@@ -87,6 +100,10 @@ static void draw_title(hxu_surface *s, hxu_canvas *c) {
     hxu_rect r = hxu_bounds(s);
     hxu_fill(c, r, 0, HXU_RGB(30, 33, 42));
     hxu_fill(c, (hxu_rect){ HXU_DP(14), r.h / 2 - HXU_DP(5), HXU_DP(10), HXU_DP(10) }, HXU_DP(5), ACCENT);
+    if (font) {
+        hxu_text_metrics m = hxu_text_measure(font, HXU_DP(14), "hxui demo", -1);
+        hxu_draw_text(c, font, HXU_DP(14), HXU_DP(32), (r.h + m.ascent - m.descent) / 2, "hxui demo", -1, HXU_RGB(200, 205, 220));
+    }
     hxu_fill(c, (hxu_rect){ 0, r.h - HXU_DP(1), r.w, HXU_DP(1) }, 0, HXU_RGB(50, 55, 70));
 }
 
@@ -133,6 +150,77 @@ static void draw_track(hxu_surface *s, hxu_canvas *c) {
     hxu_fill(c, (hxu_rect){ 0, r.h / 2 - HXU_DP(3), (hxu_unit)((float)r.w * slider), HXU_DP(6) }, HXU_DP(3), ACCENT);
 }
 
+static void draw_value(hxu_surface *s, hxu_canvas *c) {        /* "Level 30%" above the track */
+    char t[32];
+    snprintf(t, sizeof t, "Level %d%%", (int)(slider * 100 + 0.5f));
+    if (font) hxu_draw_text(c, font, HXU_DP(14), 0, hxu_bounds(s).h - HXU_DP(4), t, -1, HXU_RGB(170, 175, 190));
+}
+
+/* ---- a text field: focus, caret, typing ------------------------------------------ */
+typedef struct { char text[128]; int len, caret; } field;
+static field fld = { "Type here", 9, 9 };
+static hxu_surface *field_s;
+
+static void draw_field(hxu_surface *s, hxu_canvas *c) {
+    hxu_rect r = hxu_bounds(s);
+    int focused = hxu_focused(hxu_surface_ui(s)) == s;
+    hxu_fill(c, r, HXU_DP(6), HXU_RGB(22, 24, 30));
+    hxu_stroke(c, r, HXU_DP(6), HXU_DP(focused ? 2 : 1), focused ? ACCENT : HXU_RGB(70, 75, 90));
+    if (!font) return;
+    hxu_text_metrics m = hxu_text_measure(font, HXU_DP(15), fld.text, fld.len);
+    hxu_unit base = (r.h + m.ascent - m.descent) / 2;
+    hxu_draw_text(c, font, HXU_DP(15), HXU_DP(10), base, fld.text, fld.len, HXU_RGB(235, 238, 245));
+    if (focused) {
+        hxu_unit cx = HXU_DP(10) + hxu_text_measure(font, HXU_DP(15), fld.text, fld.caret).width;
+        hxu_fill(c, (hxu_rect){ cx, base - m.ascent, HXU_DP(2), m.ascent + m.descent }, 0, ACCENT);
+    }
+}
+
+static int utf8_back(const char *t, int i) { do i--; while (i > 0 && (t[i] & 0xC0) == 0x80); return i < 0 ? 0 : i; }
+static int utf8_fwd(const char *t, int n, int i) { do i++; while (i < n && (t[i] & 0xC0) == 0x80); return i > n ? n : i; }
+
+static int on_field(hxu_surface *s, hxu_event *e) {
+    if (e->phase != HXU_PHASE_TARGET) return 0;
+    switch (e->type) {
+    case HXU_EV_FOCUS: case HXU_EV_BLUR: hxu_invalidate(s); return 0;
+    case HXU_EV_POINTER_DOWN:
+        if (font) fld.caret = hxu_text_index(font, HXU_DP(15), fld.text, fld.len, ((hxu_pointer *)e->data)->x - HXU_DP(10));
+        hxu_invalidate(s);
+        return 1;
+    case HXU_EV_TEXT: {
+        const char *t = ((hxu_text *)e->data)->utf8;
+        int n = (int)strlen(t);
+        if (fld.len + n >= (int)sizeof fld.text) return 1;
+        memmove(fld.text + fld.caret + n, fld.text + fld.caret, (size_t)(fld.len - fld.caret));
+        memcpy(fld.text + fld.caret, t, (size_t)n);
+        fld.len += n; fld.caret += n; fld.text[fld.len] = 0;
+        hxu_invalidate(s);
+        return 1;
+    }
+    case HXU_EV_KEY_DOWN: {
+        hxu_key *k = e->data;
+        int c = fld.caret;
+        switch (k->key) {
+        case HXU_KEY_ESCAPE: return 0;               /* let it reach the root: quit */
+        case HXU_KEY_LEFT: fld.caret = utf8_back(fld.text, c); break;
+        case HXU_KEY_RIGHT: fld.caret = utf8_fwd(fld.text, fld.len, c); break;
+        case HXU_KEY_HOME: fld.caret = 0; break;
+        case HXU_KEY_END: fld.caret = fld.len; break;
+        case HXU_KEY_BACKSPACE: case HXU_KEY_DELETE: {
+            int a = k->key == HXU_KEY_BACKSPACE ? utf8_back(fld.text, c) : c;
+            int b = k->key == HXU_KEY_BACKSPACE ? c : utf8_fwd(fld.text, fld.len, c);
+            if (b > a) { memmove(fld.text + a, fld.text + b, (size_t)(fld.len - b + 1)); fld.len -= b - a; fld.caret = a; }
+            break;
+        }
+        case HXU_KEY_ENTER: printf("field: %s\n", fld.text); break;
+        }
+        hxu_invalidate(s);
+        return 1;                                     /* typing doesn't trigger the shortcuts */
+    }
+    }
+    return 0;
+}
+
 static void draw_knob(hxu_surface *s, hxu_canvas *c) { hxu_fill(c, hxu_bounds(s), hxu_bounds(s).w / 2, HXU_RGB(235, 238, 245)); }
 
 static void set_slider(float v) {
@@ -140,7 +228,7 @@ static void set_slider(float v) {
     /* the knob rides the track: its anchor point is the value */
     hxu_set_anchor(knob, HXU_PIN(slider, 0.5), HXU_DP(-10), HXU_DP(-10), HXU_DP(10), HXU_DP(10));
     hxu_invalidate(track);
-    hxu_invalidate(panel);                         /* the tiles show the value too */
+    hxu_invalidate(panel);                         /* the tiles and the label show the value too */
 }
 
 static int on_slide(hxu_surface *s, hxu_event *e) {   /* the track and the knob both drag */
@@ -160,7 +248,7 @@ static void draw_tile(hxu_surface *s, hxu_canvas *c) {
     draw_button(s, c);
     hxu_rect r = hxu_bounds(s);
     hxu_unit w = (hxu_unit)((float)r.w * 0.6f * slider) + HXU_DP(4);
-    hxu_fill(c, (hxu_rect){ (r.w - w) / 2, r.h / 2 - HXU_DP(3), w, HXU_DP(6) }, HXU_DP(3), HXU_RGBA(255, 255, 255, 170));
+    hxu_fill(c, (hxu_rect){ (r.w - w) / 2, r.h - HXU_DP(16), w, HXU_DP(4) }, HXU_DP(2), HXU_RGBA(255, 255, 255, 150));
 }
 
 static void draw_badge(hxu_surface *s, hxu_canvas *c) {
@@ -209,7 +297,9 @@ static int on_root(hxu_surface *s, hxu_event *e) {
         }
         return 1;
     }
-    if (e->type == HXU_EV_KEY_DOWN) {
+    /* shortcuts on the way back up (bubble), or with nothing focused (target):
+       never on the way down, before a focused text field had the key */
+    if (e->type == HXU_EV_KEY_DOWN && e->phase != HXU_PHASE_CAPTURE) {
         hxu_key *k = e->data;
         if (k->key == HXU_KEY_ESCAPE) hxu_quit(ui, 0);
         if (k->repeat) return 0;
@@ -226,29 +316,35 @@ static void build(void) {
 
     hxu_surface *title = hxu_surface_new(R, &(hxu_surface_desc){ .name = "title", .anchor = HXU_STRETCH_H(0),
         .l = 0, .t = 0, .r = 0, .b = HXU_DP(32), .draw = draw_title, .on = on_title });
-    make_button(title, "close", HXU_PIN(1, 0.5), HXU_DP(-28), HXU_DP(-8), HXU_DP(-12), HXU_DP(8), 0, 99, draw_close, round_hit);
+    make_button(title, "close", HXU_PIN(1, 0.5), HXU_DP(-28), HXU_DP(-8), HXU_DP(-12), HXU_DP(8), 0, 99, draw_close, round_hit, NULL);
 
     hxu_surface *side = hxu_surface_new(R, &(hxu_surface_desc){ .name = "side", .anchor = { 0, 0, 0, 65536 },
         .l = 0, .t = HXU_DP(32), .r = HXU_DP(64), .b = 0 });
     static const hxu_color sc[4] = { HXU_RGB(120, 120, 130), HXU_RGB(80, 150, 110), HXU_RGB(200, 70, 70), HXU_RGB(200, 160, 60) };
-    static const char *sn[4] = { "gray", "cache", "record", "replay" };
+    static const char *sn[4] = { "gray", "cache", "record", "replay" }, *st[4] = { "G", "C", "R", "P" };
     for (int i = 0; i < 4; i++)
         make_button(side, sn[i], HXU_PIN(0.5, 0), HXU_DP(-20), HXU_DP(12 + 52 * i), HXU_DP(20), HXU_DP(52 + 52 * i),
-                    sc[i], i + 1, NULL, NULL);
+                    sc[i], i + 1, NULL, NULL, st[i]);
 
     panel = hxu_surface_new(R, &(hxu_surface_desc){ .name = "panel", .anchor = HXU_STRETCH,
         .l = HXU_DP(64), .t = HXU_DP(44), .r = HXU_DP(-12), .b = HXU_DP(-12), .draw = draw_panel, .flags = HXU_CLIP });
+    static const char *tiles[6] = { "Music", "Photos", "Files", "Network", "Clock", "Settings" };
     for (int i = 0; i < 6; i++) {           /* each tile keeps a third of the width, 30% of the height */
         float x0 = (float)(i % 3) / 3.0f, y0 = (float)(i / 3) * 0.3f;
         char nm[8];
         snprintf(nm, sizeof nm, "t%d", i);
         make_button(panel, nm, (hxu_anchor){ HXU_Q16(x0), HXU_Q16(y0), HXU_Q16(x0 + 1.0f / 3), HXU_Q16(y0 + 0.3f) },
                     HXU_DP(12), HXU_DP(12), HXU_DP(-12), HXU_DP(-4), HXU_RGB(60 + 25 * i, 90, 160 - 15 * i), 10 + i,
-                    draw_tile, NULL);
+                    draw_tile, NULL, tiles[i]);
     }
     track = hxu_surface_new(panel, &(hxu_surface_desc){ .name = "track", .anchor = HXU_STRETCH_H(0.78),
         .l = HXU_DP(24), .t = HXU_DP(-14), .r = HXU_DP(-150), .b = HXU_DP(14), .draw = draw_track, .on = on_slide });
     knob = hxu_surface_new(track, &(hxu_surface_desc){ .name = "knob", .draw = draw_knob, .on = on_slide });
+    hxu_surface_new(panel, &(hxu_surface_desc){ .name = "value", .anchor = HXU_STRETCH_H(0.78),
+        .l = HXU_DP(24), .t = HXU_DP(-40), .r = HXU_DP(-150), .b = HXU_DP(-14), .draw = draw_value, .flags = HXU_PASS });
+    field_s = hxu_surface_new(panel, &(hxu_surface_desc){ .name = "field", .anchor = HXU_STRETCH_H(1),
+        .l = HXU_DP(24), .t = HXU_DP(-56), .r = HXU_DP(-150), .b = HXU_DP(-20), .draw = draw_field, .on = on_field,
+        .flags = HXU_FOCUSABLE });
     set_slider(slider);
     hxu_surface_new(panel, &(hxu_surface_desc){ .name = "badge", .anchor = { 65536, HXU_Q16(0.6), 65536, 65536 },
         .l = HXU_DP(-130), .t = HXU_DP(8), .r = HXU_DP(-12), .b = HXU_DP(-12),
@@ -269,7 +365,19 @@ static const char *SCRIPT =
     "10 up /side/gray 0.5 0.5 1\n"
     "12 glide /panel/track 0.1 0.5 0.8 0.5 20 1 0.45 0.2\n"
     "40 down /panel/t4 0.5 0.5 1\n"        /* now it clicks */
-    "41 up /panel/t4 0.5 0.5 1\n";
+    "41 up /panel/t4 0.5 0.5 1\n"
+    "44 down /panel/field 0.9 0.5 1\n"     /* focus the field, caret at the end */
+    "45 up /panel/field 0.9 0.5 1\n"
+    "46 key down 65364 0 0 0\n"            /* (an unknown key: ignored) */
+    "47 key down 8 0 0 0\n"                /* backspace x5: "Type" */
+    "47 key down 8 0 0 0\n"
+    "47 key down 8 0 0 0\n"
+    "47 key down 8 0 0 0\n"
+    "47 key down 8 0 0 0\n"
+    "48 text 20\n"                         /* " hxui", then g: typed, not a shortcut */
+    "48 text 6878\n"
+    "48 text 7569\n"
+    "49 key down 103 0 0 0\n";
 
 static int write_shot(const char *path) {
     int w, h;
@@ -292,6 +400,20 @@ int main(int argc, char **argv) {
                                .background = BG, .flags = HXU_WIN_UNDECORATED });
     if (!ui) { fprintf(stderr, "no display\n"); return 1; }
     EV_CLICK = hxu_event_id(ui, "button.click");
+    {   /* any TrueType font; the app owns the bytes */
+        const char *path = getenv("HXU_FONT") ? getenv("HXU_FONT") : "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
+        FILE *f = fopen(path, "rb");
+        static char *ttf;
+        if (f) {
+            fseek(f, 0, SEEK_END);
+            long n = ftell(f);
+            fseek(f, 0, SEEK_SET);
+            ttf = malloc((size_t)n);
+            if (ttf && fread(ttf, 1, (size_t)n, f) == (size_t)n) font = hxu_font_new(ui, ttf, (size_t)n, 0);
+            fclose(f);
+        }
+        if (!font) fprintf(stderr, "no font at %s: no text\n", path);
+    }
     build();
     int code = 0;
     if (argc > 2 && !strcmp(argv[1], "--shot")) {
@@ -301,9 +423,10 @@ int main(int argc, char **argv) {
         hxu_replay(ui, SCRIPT);
         for (int i = 0; i < 200 && hxu_replaying(ui); i++) hxu_step(ui, 0);
         int ok = clicks_seen == 3 && slider > 0.75f && slider < 0.85f && !(hxu_flags(panel) & HXU_GRAYED) &&
-                 !hxu_replay_missed(ui);
-        printf("selftest: %s (clicks %d, slider %.2f, missed %d)\n", ok ? "ok" : "FAILED", clicks_seen, slider,
-               hxu_replay_missed(ui));
+                 !hxu_replay_missed(ui) && (!font || !strcmp(fld.text, "Type hxui")) &&
+                 hxu_focused(ui) == field_s;
+        printf("selftest: %s (clicks %d, slider %.2f, missed %d, field \"%s\")\n", ok ? "ok" : "FAILED", clicks_seen,
+               slider, hxu_replay_missed(ui), fld.text);
         if (argc > 2) write_shot(argv[2]);
         code = !ok;
     } else {

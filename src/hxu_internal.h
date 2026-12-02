@@ -30,6 +30,7 @@ typedef struct {
     float r, g, b, a;
     float gray;
     void *img;               /* NULL: the shape */
+    int   mask;              /* img is a coverage mask (text): colour * coverage */
     float u0, v0, u1, v1;
 } hxu_quad;
 
@@ -48,6 +49,11 @@ typedef struct hxu_gfx {
     void  (*target_end)(hxu *ui);
     void *(*target_image)(void *t);                           /* to composite with quad.img */
     int   (*read)(hxu *ui, uint32_t *argb);                   /* the frame just drawn; may be NULL */
+    /* coverage masks, 1 byte a pixel (the glyph atlas) */
+    void *(*mask_new)(hxu *ui, int w, int h);                 /* cleared to 0 */
+    void  (*mask_update)(hxu *ui, void *m, int x, int y, int w, int h, const uint8_t *a);
+    void  (*mask_free)(hxu *ui, void *m);
+    void  (*flush)(hxu *ui);                                  /* draw what's batched now */
 } hxu_gfx;
 
 /* ---- the platform ------------------------------------------------------------ */
@@ -97,6 +103,15 @@ struct hxu_surface {
 
 struct hxu_image { hxu *ui; void *tex; int w, h; };
 
+struct hxu_canvas {
+    hxu         *ui;
+    hxu_surface *s;
+    float        ox, oy, sc;   /* target px of local (0, 0); px per unit */
+    float        alpha;
+    hxu_color    tint;
+    float        gray;
+};
+
 typedef struct { void (*fn)(hxu *, void *); void *arg; } hxu_post_t;
 
 typedef struct hxu_rec hxu_rec;       /* the recorder, hxu_record.c */
@@ -136,6 +151,7 @@ struct hxu {
 
     hxu_rec        *rec;
     hxu_surface    *graveyard;     /* freed at the end of the frame */
+    void           *text;          /* the glyph cache, hxu_text.c */
 };
 
 /* core.c, for the recorder */
@@ -155,6 +171,9 @@ void hxu__rec_key(hxu *ui, hxu_evt type, uint32_t key, uint32_t sc, uint16_t mod
 void hxu__rec_text(hxu *ui, const char *utf8);
 void hxu__rec_tick(hxu *ui);       /* the replay's events for this frame */
 void hxu__rec_free(hxu *ui);
+
+/* text.c, for the core */
+void hxu__text_free(hxu *ui);
 
 /* small helpers without libc */
 size_t hxu__strlen(const char *s);

@@ -39,6 +39,7 @@ typedef ptrdiff_t     GLsizeiptr, GLintptr;
 #define GL_UNSIGNED_BYTE         0x1401
 #define GL_UNSIGNED_SHORT        0x1403
 #define GL_FLOAT                 0x1406
+#define GL_ALPHA                 0x1906
 #define GL_RGBA                  0x1908
 #define GL_VENDOR                0x1F00
 #define GL_RENDERER              0x1F01
@@ -105,6 +106,7 @@ typedef ptrdiff_t     GLsizeiptr, GLintptr;
     X(void,   ShaderSource, (GLuint, GLsizei, const GLchar *const *, const GLint *)) \
     X(void,   TexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *)) \
     X(void,   TexParameteri, (GLenum, GLenum, GLint)) \
+    X(void,   TexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *)) \
     X(void,   Uniform1i, (GLint, GLint)) \
     X(void,   Uniform4f, (GLint, GLfloat, GLfloat, GLfloat, GLfloat)) \
     X(void,   UseProgram, (GLuint)) \
