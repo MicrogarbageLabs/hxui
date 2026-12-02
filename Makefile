@@ -7,6 +7,8 @@
 #   make test       core + text (headless, sanitized), gl (needs a display)
 #   make tsan       core under ThreadSanitizer
 #   make demo       examples/demo on X11 + GLES2   (./build/demo)
+#   make kms        examples/demo full screen on DRM/KMS (./build/demo_kms, from a console)
+#   make test-kms   the GPU test through the KMS platform, offscreen on the render node
 #   make size       code size per file at -Os
 
 CC     ?= cc
@@ -16,6 +18,7 @@ INC    := -Iinclude -Isrc
 B      := build
 CORE   := src/hxu_core.c src/hxu_record.c src/hxu_text.c
 X11    := src/plat_x11.c src/gfx_gles2.c
+KMS    := src/plat_kms.c src/gfx_gles2.c
 SAN    := -O1 -g -fsanitize=address,undefined
 
 all: test demo
@@ -46,12 +49,19 @@ demo: | $(B)
 	$(CC) $(WARN) $(CFLAGS) $(INC) examples/demo.c $(CORE) $(X11) -ldl -lpthread -lm -o $(B)/demo
 	$(B)/demo --selftest
 
+kms: | $(B)
+	$(CC) $(WARN) $(CFLAGS) $(INC) examples/demo.c $(CORE) $(KMS) -ldl -lpthread -lm -o $(B)/demo_kms
+
+test-kms: | $(B)
+	$(CC) $(WARN) $(SAN) $(INC) tests/gl.c $(CORE) $(KMS) -ldl -lpthread -lm -o $(B)/gl_kms
+	HXU_KMS_OFFSCREEN=1 ASAN_OPTIONS=detect_leaks=0 $(B)/gl_kms
+
 size: | $(B)
-	@for f in hxu_core hxu_record hxu_text gfx_gles2 plat_x11 plat_null; do \
+	@for f in hxu_core hxu_record hxu_text gfx_gles2 plat_x11 plat_kms plat_null; do \
 		$(CC) $(WARN) -Os $(INC) -c src/$$f.c -o $(B)/$$f.os; done
 	size $(B)/*.os
 
 clean:
 	rm -rf $(B)
 
-.PHONY: all test tsan demo size clean
+.PHONY: all test tsan demo kms test-kms size clean

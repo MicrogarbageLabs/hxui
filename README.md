@@ -15,9 +15,29 @@ Add `include/` to your include path and compile `src/hxu_core.c`, `src/hxu_recor
 | Platform | Files | Link |
 |---|---|---|
 | X11 + EGL + GLES2 | `src/plat_x11.c src/gfx_gles2.c` | `-ldl -lpthread` |
+| full screen: DRM/KMS + GBM + EGL + evdev | `src/plat_kms.c src/gfx_gles2.c` | `-ldl -lpthread` |
 | headless (tests) | `src/plat_null.c` | `-lpthread` |
 
-X11, EGL and GLES are loaded at runtime, so no development packages are needed to build.
+X11, DRM, GBM, EGL and GLES are loaded at runtime, so no development packages are needed to build.
+
+### Full screen without X (KMS)
+
+`plat_kms.c` is for a board that boots straight into one program: a Raspberry Pi (vc4) or a Rockchip board with a Mali GPU (Panfrost).
+- **Display:** it takes the first connected screen at its preferred mode (or `HXU_MODE=1280x720`) and works out the DPI from the size the screen reports.
+- **Frames** are page-flipped on vsync.
+- **Input** comes straight from evdev: keyboards (US layout built in), mice (shown with the hardware cursor plane, so moving the pointer doesn't redraw anything) and touchscreens.
+
+Run it from a text console or a service.
+- **Permissions:** it needs the DRM card (the console's user normally has it) and `/dev/input/event*` (the `input` group, or root).
+- **Keyboard:** while it runs the keyboard is grabbed so the console underneath sees nothing, which means **Ctrl+Alt+Backspace always quits**.
+- **Safety:** `HXU_KMS_TIMEOUT=30` quits on its own. On exit it puts the console's screen back. If it crashes, the kernel releases the grab and restores the console.
+- **Testing without a screen:** `HXU_KMS_OFFSCREEN=1` renders on the render node with no display at all.
+
+```
+make kms
+# on a text console (Ctrl+Alt+F3):
+sudo env HXU_KMS_TIMEOUT=60 HXU_VERBOSE=1 ./build/demo_kms
+```
 
 ```c
 #include "hxui.h"
@@ -162,14 +182,15 @@ make demo    # builds the demo and runs its replay self-test
 | `tests/core.c` | 53 checks | layout and resizing, DPI, dispatch order, custom events, graying, hidden, round hit tests, capture, focus, what gets drawn (gray, alpha, clipping), cache reuse, freeing a surface from its own handler, posts and the lock from 3 threads, record at 96 dpi and replay at 144 dpi, glides |
 | `tests/text.c` | 20 checks | measuring and linear scaling, carets through multi-byte UTF-8, bad bytes, a quad per visible glyph, cache hits, a 64-px atlas overflowing, fallback fonts and loops |
 | `tests/gl.c` | 23 checks | real GPU output, read back: fill colors and exact edges, rounded corners and their anti-aliasing, strokes, clipping, gray, alpha, images, text stems and their anti-aliased edges, grayed text, cached = uncached pixel for pixel, 192 dpi |
+| `make test-kms` | 23 checks | the same GPU checks through the KMS platform's GBM/EGL path, offscreen on the render node |
 | `demo --selftest` | | replays a script through the demo's own buttons, slider and text field and checks the state it leaves |
 
 ## Status
 
-Milestones 1 and 2 (text), tested on X11 (Cinnamon, AMD with Mesa).
+Milestones 1 to 3 (core, text, KMS), tested on X11 (Cinnamon, AMD with Mesa). The KMS path is tested offscreen and for screen detection; a full console run on this machine and on a Pi is next.
 
 **Coming next:**
-- **KMS/DRM with GBM:** full screen without X, for a Pi or a Rockchip board running a minimal Linux (Mali through Panfrost).
+- **Touchpads** (relative handling), **input hotplug**, and **keyboard layouts** beyond US (xkbcommon where it's installed).
 - **Circle on bare metal** for the Pi Zero.
 - **Win32 + WGL.**
 - **Transparent (ARGB) windows.**
