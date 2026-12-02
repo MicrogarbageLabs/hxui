@@ -63,11 +63,15 @@ static const char *VS =
     "  gl_Position = vec4(a_pos * u_xf.xy + u_xf.zw, 0.0, 1.0);\n"
     "}\n";
 
+/* GLSL ES 1.00, which desktop GL 2.0+ also compiles as GLSL 1.10 once the
+   precision lines (ES only) are skipped: the same shader runs on Windows' GL */
 static const char *FS =
+    "#ifdef GL_ES\n"
     "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
     "precision highp float;\n"
     "#else\n"
     "precision mediump float;\n"
+    "#endif\n"
     "#endif\n"
     "uniform sampler2D u_tex;\n"
     "varying vec2 v_local;\n"

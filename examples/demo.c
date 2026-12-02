@@ -12,7 +12,7 @@
  *    stretches, the badge is scale-locked
  *  - text: labels, a live value, and a text field (click it and type)
  *
- *  The font is DejaVu Sans from the system, or HXU_FONT=/path/to.ttf.
+ *  The font is DejaVu Sans (Segoe UI on Windows), or HXU_FONT=/path/to.ttf.
  *
  *  Keys: Esc quits, g grays, r records, p replays.
  *    demo --shot out.ppm     draw, save a screenshot, exit
@@ -401,8 +401,12 @@ int main(int argc, char **argv) {
     if (!ui) { fprintf(stderr, "no display\n"); return 1; }
     EV_CLICK = hxu_event_id(ui, "button.click");
     {   /* any TrueType font; the app owns the bytes */
-        const char *path = getenv("HXU_FONT") ? getenv("HXU_FONT") : "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
-        FILE *f = fopen(path, "rb");
+        static const char *sys[] = {   /* the first that opens */
+            "C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf" };
+        const char *path = getenv("HXU_FONT");
+        FILE *f = path ? fopen(path, "rb") : NULL;
+        for (int i = 0; !path && i < 4; i++) if ((f = fopen(sys[i], "rb"))) path = sys[i];
         static char *ttf;
         if (f) {
             fseek(f, 0, SEEK_END);
@@ -412,7 +416,7 @@ int main(int argc, char **argv) {
             if (ttf && fread(ttf, 1, (size_t)n, f) == (size_t)n) font = hxu_font_new(ui, ttf, (size_t)n, 0);
             fclose(f);
         }
-        if (!font) fprintf(stderr, "no font at %s: no text\n", path);
+        if (!font) fprintf(stderr, "no font (%s): no text; set HXU_FONT\n", path ? path : "none found");
     }
     build();
     int code = 0;

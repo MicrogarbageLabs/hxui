@@ -4,7 +4,7 @@ A small GUI library in C11, built from two ideas: **surfaces** and **events**.
 
 A surface is a rectangle in a tree. Anchors place it, your callback draws it, and your handler gets its events, which are identified by name. There are no widgets and no fixed list of events: a button is a surface whose handler turns `pointer.down`/`pointer.up` into an event of your own, which bubbles up to whoever cares. Window frames are surfaces too.
 
-It draws with OpenGL ES 2.0, which also runs on a Raspberry Pi Zero's VideoCore IV and on Rockchip's Mali GPUs. It builds from source with no external headers. The whole engine, text included, is about 63 KB of code at `-Os`.
+It draws with OpenGL ES 2.0, which also runs on a Raspberry Pi Zero's VideoCore IV and on Rockchip's Mali GPUs. On Windows the same renderer runs on desktop OpenGL 2.0 or later. It builds from source with no external headers. The whole engine, text included, is about 63 KB of code at `-Os`.
 
 ![the demo](docs/demo.png)
 
@@ -15,10 +15,20 @@ Add `include/` to your include path and compile `src/hxu_core.c`, `src/hxu_recor
 | Platform | Files | Link |
 |---|---|---|
 | X11 + EGL + GLES2 | `src/plat_x11.c src/gfx_gles2.c` | `-ldl -lpthread` |
+| Windows: Win32 + WGL | `src/plat_win32.c src/gfx_gles2.c` | `-lgdi32 -luser32` (MSVC: automatic) |
 | full screen: DRM/KMS + GBM + EGL + evdev | `src/plat_kms.c src/gfx_gles2.c` | `-ldl -lpthread` |
 | headless (tests) | `src/plat_null.c` | `-lpthread` |
 
-X11, DRM, GBM, EGL and GLES are loaded at runtime, so no development packages are needed to build.
+X11, DRM, GBM, EGL, GLES and opengl32.dll are loaded at runtime, so no development packages are needed to build. On Wayland desktops the X11 platform runs through XWayland.
+
+### Windows
+
+`plat_win32.c` opens a normal Win32 window with an OpenGL context. The shaders are GLSL ES 1.00, which desktop GL compiles too, so the drawing is the same code and passes the same GPU tests (`make test-desktop-gl` runs them on desktop GL on Linux).
+- **DPI:** per monitor. Dragging the window to a screen with a different scale sends `dpi`, and the window keeps its size in dp.
+- **Undecorated windows** are normal windows with the frame removed, so Aero snap, maximize and the taskbar still work. `hxu_window_begin_move`/`begin_resize` hand the drag to Windows.
+- **Live resizing:** the window keeps drawing while Windows runs its own move/resize loop.
+- **Text** comes from `WM_CHAR`, so every keyboard layout and input method works.
+- **Building:** with MinGW-w64, `make win` (cross-compiling from Linux) or `make win WIN_CC=gcc` under MSYS2. With MSVC, compile as C11 with `/std:c11 /experimental:c11atomics`.
 
 ### Full screen without X (KMS)
 
@@ -187,12 +197,11 @@ make demo    # builds the demo and runs its replay self-test
 
 ## Status
 
-Milestones 1 to 3 (core, text, KMS), tested on X11 (Cinnamon, AMD with Mesa). The KMS path is tested offscreen and for screen detection; a full console run on this machine and on a Pi is next.
+Milestones 1 to 3 (core, text, KMS) and Windows, tested on X11 (Cinnamon, AMD with Mesa). The KMS path is tested offscreen and for screen detection; a full console run on this machine and on a Pi is next.
 
 **Coming next:**
 - **Touchpads** (relative handling), **input hotplug**, and **keyboard layouts** beyond US (xkbcommon where it's installed).
 - **Circle on bare metal** for the Pi Zero.
-- **Win32 + WGL.**
 - **Transparent (ARGB) windows.**
 - **An input method** (xkbcommon) for text beyond Latin-1.
 - **Audio** through [hxmix](https://github.com/MicrogarbageLabs/hxmix) as `audio_init`.

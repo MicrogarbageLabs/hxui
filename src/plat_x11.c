@@ -128,6 +128,8 @@ typedef unsigned int EGLBoolean, EGLenum;
 #define EGL_RENDERABLE_TYPE   0x3040
 #define EGL_CONTEXT_CLIENT_VERSION 0x3098
 #define EGL_OPENGL_ES_API     0x30A0
+#define EGL_OPENGL_API        0x30A2
+#define EGL_OPENGL_BIT        0x0008
 #define EGL_WINDOW_BIT        0x0004
 #define EGL_OPENGL_ES2_BIT    0x0004
 #define EGL_PLATFORM_X11_KHR  0x31D5
@@ -180,7 +182,10 @@ static int load(void) {
     return 0;
 }
 
+static int desktop_gl;     /* HXU_GL=desktop: OpenGL, not ES -- the path Windows takes, for testing it here */
+
 static void *getproc(const char *name) {
+    if (desktop_gl) return L.eglGetProcAddress(name);
     void *p = dlsym(L.gles, name);
     return p ? p : L.eglGetProcAddress(name);
 }
@@ -215,9 +220,11 @@ static int egl_up(hxu *ui) {
     if (!x->edpy) x->edpy = L.eglGetDisplay(x->dpy);
     EGLint maj, min;
     if (!x->edpy || !L.eglInitialize(x->edpy, &maj, &min)) { fprintf(stderr, "hxui x11: no EGL display\n"); return -1; }
-    L.eglBindAPI(EGL_OPENGL_ES_API);
-    const EGLint want[] = { EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
-                            EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE };
+    const char *api = getenv("HXU_GL");
+    desktop_gl = api && !strcmp(api, "desktop");
+    L.eglBindAPI(desktop_gl ? EGL_OPENGL_API : EGL_OPENGL_ES_API);
+    const EGLint want[] = { EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+                            EGL_RENDERABLE_TYPE, desktop_gl ? EGL_OPENGL_BIT : EGL_OPENGL_ES2_BIT, EGL_NONE };
     EGLConfig cfgs[64], pick = NULL;
     EGLint n = 0;
     if (!L.eglChooseConfig(x->edpy, want, cfgs, 64, &n) || n < 1) { fprintf(stderr, "hxui x11: no EGL config\n"); return -1; }
@@ -230,7 +237,7 @@ static int egl_up(hxu *ui) {
     if (!pick) pick = cfgs[0];
     x->esurf = L.eglCreateWindowSurface(x->edpy, pick, x->win, NULL);
     const EGLint ctx[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
-    x->ectx = L.eglCreateContext(x->edpy, pick, NULL, ctx);
+    x->ectx = L.eglCreateContext(x->edpy, pick, NULL, desktop_gl ? ctx + 2 : ctx);   /* desktop: a compatibility context */
     if (!x->esurf || !x->ectx || !L.eglMakeCurrent(x->edpy, x->esurf, x->esurf, x->ectx)) {
         fprintf(stderr, "hxui x11: EGL surface/context failed (0x%x)\n", L.eglGetError());
         return -1;

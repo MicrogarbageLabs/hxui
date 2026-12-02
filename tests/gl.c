@@ -75,7 +75,8 @@ static hxu *run(float dpi) {
     if (!ui) { printf("gl: no display, skipped\n"); exit(0); }
     static void *ttf; static size_t ttf_n;
     if (!ttf) {
-        FILE *f = fopen("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "rb");
+        const char *path = getenv("HXU_FONT") ? getenv("HXU_FONT") : "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
+        FILE *f = fopen(path, "rb");   /* the text checks measure DejaVu Sans; without it they skip */
         if (f) { fseek(f, 0, SEEK_END); ttf_n = (size_t)ftell(f); fseek(f, 0, SEEK_SET); ttf = malloc(ttf_n); ttf_n = fread(ttf, 1, ttf_n, f); fclose(f); }
     }
     font = ttf ? hxu_font_new(ui, ttf, ttf_n, 0) : NULL;

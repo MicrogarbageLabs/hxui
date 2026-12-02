@@ -162,7 +162,8 @@ void hxu__wheel_px(hxu *ui, float x, float y, int32_t dx, int32_t dy, uint16_t m
 void hxu__key(hxu *ui, hxu_evt type, uint32_t key, uint32_t sc, uint16_t mods, int repeat, int from_replay);
 void hxu__text(hxu *ui, const char *utf8, int from_replay);
 void hxu__layout(hxu *ui);
-void hxu__request_close(hxu *ui);   /* the window's close button: "close" to the root, unhandled = quit */
+void hxu__request_close(hxu *ui);
+void hxu__redraw(hxu *ui);           /* layout, draw, present: only outside handlers */   /* the window's close button: "close" to the root, unhandled = quit */
 
 /* record.c, for the core */
 void hxu__rec_pointer(hxu *ui, hxu_evt type, hxu_surface *target, float px, float py, int button, uint16_t mods);

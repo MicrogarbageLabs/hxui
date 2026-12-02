@@ -789,6 +789,17 @@ int hxu_step(hxu *ui, int wait) {
     return !ui->quitting;
 }
 
+/* a frame now, from inside the platform's pump but outside any handler: for
+   systems that hold the thread in their own loop while the user drags a frame */
+void hxu__redraw(hxu *ui) {
+    hxu__layout(ui);
+    ui->dirty = 0;
+    render(ui);
+    ui->plat->unlock(ui);
+    ui->plat->present(ui);
+    ui->plat->lock(ui);
+}
+
 int hxu_run(hxu *ui) {
     while (hxu_step(ui, 1)) ;
     return ui->quit_code;
