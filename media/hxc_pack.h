@@ -1,0 +1,115 @@
+/* ============================================================
+ *  hxc_pack.h -- codec packs: decoders in small libraries, loaded when a
+ *  stream needs them.
+ *
+ *  A pack is a shared library (.so / .dll) holding a few decoders, with its
+ *  own private copy of whatever it is built from (packs/ builds them from a
+ *  trimmed FFmpeg). It exports one symbol, hxc_pack, which hands back the
+ *  table below. Nothing FFmpeg's crosses this line: packets go in as bytes,
+ *  pictures come out as 8-bit I420 planes and sound as interleaved int16,
+ *  so a pack can be built from any FFmpeg version -- or from something else
+ *  entirely, such as a board's hardware decoder.
+ *
+ *  Packs are ordered by how much they are needed (packs/README.md):
+ *    1 basic      H.264, AAC, MP3, FLAC, PCM
+ *    2 web        VP8, VP9, Opus, Vorbis
+ *    3 broadcast  MPEG-1/2, MPEG-4 part 2, H.263, MP2, AC-3/E-AC-3
+ *    4 modern     HEVC, AV1
+ *    5 legacy     the rest
+ *
+ *  Codecs are named as FFmpeg names them ("h264", "aac", "mp3", ...).
+ *
+ *  Public domain (CC0). No warranty.
+ * ============================================================ */
+#ifndef HXC_PACK_H
+#define HXC_PACK_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define HXC_ABI 1
+
+enum { HXC_VIDEO = 1, HXC_AUDIO = 2 };
+/* colour of a picture: a matrix, | HXC_FULL_RANGE */
+enum { HXC_BT601 = 0, HXC_BT709 = 1, HXC_BT2020 = 2, HXC_FULL_RANGE = 0x100 };
+/* what receive returns */
+enum { HXC_AGAIN = 0, HXC_FRAME = 1, HXC_END = -1, HXC_ERROR = -2 };
+
+typedef struct {
+    const char *codec;          /* FFmpeg's name for it */
+    int         kind;           /* HXC_VIDEO or HXC_AUDIO */
+    const void *extra;          /* codec setup from the container (avcC, esds, ...) */
+    size_t      extra_size;
+    int         width, height;  /* video, if the container says */
+    int         rate, channels; /* audio, if the container says */
+    int         block_align, bits;   /* audio: for PCM and the like */
+    int         threads;        /* video: decoding threads; 0 = the pack picks, 1 = none */
+} hxc_params;
+
+/* a packet: what the container gave, as it gave it */
+typedef struct {
+    const void *data;
+    size_t      size;
+    int64_t     pts;            /* microseconds; -1 if unknown */
+    int         keyframe;
+    /* audio: samples to drop from the start and the end of what this packet
+     * decodes to -- the encoder's priming and padding, which the container
+     * says (an MP4 edit list, an MP3's gapless header). Without them sound
+     * starts late by that much: 1024 samples for AAC, ~1100 for LAME MP3. */
+    int         skip_start, skip_end;
+} hxc_packet;
+
+typedef struct {
+    int64_t pts;                /* microseconds, from the packet's; -1 if unknown */
+    /* video: 8-bit I420 */
+    int            width, height, color;
+    const uint8_t *planes[3];
+    int            strides[3];
+    /* audio: interleaved int16, 1 or 2 channels (more are mixed down) */
+    int            rate, channels, frames;
+    const int16_t *pcm;
+} hxc_frame;
+
+typedef struct hxc_decoder hxc_decoder;
+
+typedef struct {
+    int                abi;        /* HXC_ABI */
+    const char        *name;       /* "basic", ... */
+    const char *const *codecs;     /* what it decodes; NULL ends the list */
+    /* NULL on failure, with the reason in err */
+    hxc_decoder *(*open)(const hxc_params *p, char *err, size_t err_size);
+    /* one packet; NULL drains what is held back. Call receive until
+     * HXC_AGAIN before sending the next. 0, or HXC_ERROR */
+    int  (*send)(hxc_decoder *d, const hxc_packet *p);
+    /* HXC_FRAME into f (valid until the next call), HXC_AGAIN for more
+     * packets, HXC_END once drained, HXC_ERROR */
+    int  (*receive)(hxc_decoder *d, hxc_frame *f);
+    void (*flush)(hxc_decoder *d);  /* forget what is held back, e.g. after a seek */
+    void (*close)(hxc_decoder *d);
+} hxc_pack_api;
+
+typedef const hxc_pack_api *(*hxc_pack_fn)(void);
+#define HXC_PACK_SYMBOL "hxc_pack"
+
+/* ---- loading them (media/hxc_load.c) --------------------------------------
+ * dir holds the packs and packs.txt, the master list: one line a codec,
+ * "h264 hxc_basic", '#' for comments. The library file is the name plus
+ * .so or .dll. A pack loads once and stays until hxc_unload_all; several
+ * decoders can come from it at once.
+ *
+ *      const hxc_pack_api *p = hxc_find("packs", "h264", err, sizeof err);
+ *      hxc_decoder *d = p ? p->open(&params, err, sizeof err) : NULL;
+ */
+const hxc_pack_api *hxc_find(const char *dir, const char *codec, char *err, size_t err_size);
+/* a pack by its file name (no extension), not through the list */
+const hxc_pack_api *hxc_load(const char *dir, const char *file, char *err, size_t err_size);
+void hxc_unload_all(void);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
