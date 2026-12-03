@@ -14,6 +14,9 @@
 #                   cross-compiles, on Windows under MSYS2 use: make win WIN_CC=gcc)
 #   make test-desktop-gl  the GPU test on desktop OpenGL here: the path Windows takes
 #   make player     examples/player: hxu_media + FFmpeg + hxmix on X11 (./build/player file-or-url ...)
+#   make player-win the player for Windows, in build/player-win/ with the FFmpeg DLLs it needs:
+#                   copy the folder over. Needs an FFmpeg Windows shared build (with MinGW .dll.a
+#                   import libs, e.g. FFmpeg-Builds' win64-lgpl-shared) at FFMPEG_WIN=../ffmpeg-win64
 #   make test-ffmpeg  the FFmpeg adapter's timing on a generated flash/beep clip, then the
 #                   player's own self-test on it (needs the ffmpeg command and a display)
 #   make size       code size per file at -Os
@@ -90,6 +93,17 @@ test-ffmpeg: $(B)/sync.mp4 player
 	$(B)/player --selftest $(B)/sync.mp4
 	$(B)/player --selftest --rgba $(B)/sync.mp4
 
+FFMPEG_WIN ?= ../ffmpeg-win64
+FFLIBS_WIN := $(foreach l,avformat avcodec swresample swscale avutil,$(FFMPEG_WIN)/lib/lib$(l).dll.a)
+player-win: | $(B)
+	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) -Imedia -I$(HXMIX)/include -I$(FFMPEG_WIN)/include examples/player.c media/hxu_ffmpeg.c \
+		src/hxu_media.c $(CORE) $(WIN) $(HXMIX)/src/hxmix.c $(HXMIX)/out/hxm_out_wasapi.c -static $(FFLIBS_WIN) \
+		-lole32 -lgdi32 -luser32 -lpthread -lm -o $(B)/player.exe
+	rm -rf $(B)/player-win && mkdir -p $(B)/player-win
+	cp $(B)/player.exe $(B)/player-win/
+	for d in avformat avcodec swresample swscale avutil; do cp $(FFMPEG_WIN)/bin/$$d-*.dll $(B)/player-win/; done
+	@du -sh $(B)/player-win
+
 win: | $(B)
 	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) examples/demo.c $(CORE) $(WIN) -static -lgdi32 -luser32 -o $(B)/demo.exe
 	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) tests/gl.c $(CORE) $(WIN) -static -lgdi32 -luser32 -o $(B)/gl.exe
@@ -105,4 +119,4 @@ size: | $(B)
 clean:
 	rm -rf $(B)
 
-.PHONY: test-ffmpeg player all test tsan demo kms test-kms win test-desktop-gl size clean
+.PHONY: player-win test-ffmpeg player all test tsan demo kms test-kms win test-desktop-gl size clean

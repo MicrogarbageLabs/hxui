@@ -175,6 +175,8 @@ make player && ./build/player movie.mp4               # letterboxed; Space, Left
 ./build/player a.mp4 b.webm https://example.com/c.mp4  # a grid, each with its own sound
 ```
 
+**On Windows**, the same player uses the Win32 platform and WASAPI sound. `make player-win` cross-compiles it with MinGW-w64 against an FFmpeg Windows shared build: one with MinGW import libraries (`lib/*.dll.a`), such as [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds)' `win64-lgpl-shared`, unpacked at `FFMPEG_WIN` (default `../ffmpeg-win64`). It leaves `build/player-win/`: `player.exe` (under 0.5 MB) beside the five FFmpeg DLLs it uses, about 125 MB, almost all of it `avcodec` with every codec FFmpeg has. Copy the folder over and run `player.exe movie.mp4`. The LGPL build keeps FFmpeg in its own DLLs, so your program isn't bound by the GPL. Under Wine on Linux, with FFmpeg 8.1, it passes the same self-test (pause, seek, sync within a refresh) on H.264, VP8 and over HTTP.
+
 ### Caching
 
 - `HXU_CACHE` draws a surface and its children into a texture once, then composites that texture until something inside changes.
@@ -243,6 +245,5 @@ Milestones 1 to 3 (core, text, KMS) and Windows, tested on X11 (Cinnamon, AMD wi
 - **Circle on bare metal** for the Pi Zero.
 - **Transparent (ARGB) windows.**
 - **An input method** (xkbcommon) for text beyond Latin-1.
-- **The player on Windows** (FFmpeg's shared build; hxu_media and hxmix's WASAPI output already build there).
 
 CC0.
