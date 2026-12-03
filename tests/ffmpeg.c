@@ -2,7 +2,7 @@
  * white flashes and 1 kHz beeps start together, and check the adapter
  * gives each flash and its beep the same time.
  *
- *   ffmpeg sync.mp4     (make test-ffmpeg makes the clip with ffmpeg)
+ *   ffmpeg sync.mp4 [rgba]     YUV pictures, or RGBA (make test-ffmpeg makes the clip)
  */
 #include "hxu_ffmpeg.h"
 
@@ -38,9 +38,10 @@ static void on_pcm(void *ctx, const int16_t *pcm, int n, int64_t pts) {
     apos += (int64_t)n * 1000000 / rate;
 }
 
-static void on_pic(void *ctx, const uint8_t *rgba, int stride, int64_t pts) {
+static void on_pic(void *ctx, const uint8_t *const pl[3], const int st[3], int64_t pts) {
     hxu_media_info *in = ctx;
-    const uint8_t *mid = rgba + (size_t)(in->height / 2) * (size_t)stride + (size_t)(in->width / 2) * 4;
+    int px = in->format == HXU_MEDIA_I420 ? 1 : 4;          /* Y, or R: both bright in a flash */
+    const uint8_t *mid = pl[0] + (size_t)(in->height / 2) * (size_t)st[0] + (size_t)(in->width / 2) * (size_t)px;
     int b = mid[0] > 128;
     if (b && !bright && nf < 16) flashes[nf++] = pts;
     bright = b;
@@ -52,12 +53,15 @@ static void on_pic(void *ctx, const uint8_t *rgba, int stride, int64_t pts) {
 int main(int argc, char **argv) {
     if (argc < 2) { printf("usage: ffmpeg clip\n"); return 2; }
     hxu_media_decoder d;
-    CHECK(hxu_ffmpeg_open(&d, argv[1], NULL) == 0, "opens %s", argv[1]);
+    int rgba = argc > 2 && !strcmp(argv[2], "rgba");
+    CHECK(hxu_ffmpeg_open(&d, argv[1], &(hxu_ffmpeg_opts){ .rgba = rgba }) == 0, "opens %s", argv[1]);
     if (fails) return 1;
     rate = d.info.rate;
     ch = d.info.channels;
     CHECK(rate == 48000 && ch == 2 && d.info.width == 640 && d.info.height == 360, "info: %u Hz x %d, %dx%d",
           rate, ch, d.info.width, d.info.height);
+    CHECK(d.info.format == (rgba ? HXU_MEDIA_RGBA : HXU_MEDIA_I420), "pictures as %s", rgba ? "RGBA" : "I420");
+    CHECK(rgba || d.info.colorspace == HXU_YUV_BT601, "SD with no colour tags: BT.601, limited range (%d)", d.info.colorspace);
     CHECK(d.info.duration_us > 3900000 && d.info.duration_us < 4100000, "duration %lld", (long long)d.info.duration_us);
     void *p;
     int k, na = 0, nv = 0;
@@ -78,6 +82,6 @@ int main(int argc, char **argv) {
         CHECK(llabs(flashes[i] - want) < 17000, "flash %d at %.4f s, wants %.4f (within half a frame)", i, flashes[i] / 1e6, want / 1e6);
     }
     d.close(d.self);
-    printf(fails ? "ffmpeg: %d of %d FAILED\n" : "ffmpeg: %d checks ok\n", fails ? fails : checks, checks);
+    printf(fails ? "ffmpeg (%s): %d of %d FAILED\n" : "ffmpeg (%s): %d checks ok\n", rgba ? "rgba" : "yuv", fails ? fails : checks, checks);
     return fails != 0;
 }

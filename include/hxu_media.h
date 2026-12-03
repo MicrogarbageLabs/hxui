@@ -34,15 +34,22 @@ extern "C" {
 /* what decoder->read returns */
 enum { HXU_MEDIA_ERROR = -1, HXU_MEDIA_END = 0, HXU_MEDIA_AUDIO = 1, HXU_MEDIA_VIDEO = 2 };
 
+/* the pictures a decoder gives */
+enum { HXU_MEDIA_RGBA = 0,  /* one plane, 4 bytes a pixel */
+       HXU_MEDIA_I420 = 1   /* YUV 4:2:0: Y, then U and V at half size; converted on the GPU */ };
+
 typedef struct {
     uint32_t rate;          /* audio out of the decoder: Hz */
     uint8_t  channels;      /* 1 or 2, interleaved int16; 0 = no audio */
-    int      width, height; /* video out of the decoder: RGBA; 0 = no video */
+    int      width, height; /* video out of the decoder; 0 = no video */
+    int      format;        /* HXU_MEDIA_RGBA or HXU_MEDIA_I420 */
+    int      colorspace;    /* I420: HXU_YUV_* */
     int64_t  duration_us;   /* -1 = unknown (a live stream) */
 } hxu_media_info;
 
 typedef void (*hxu_media_pcm_fn)(void *ctx, const int16_t *pcm, int frames, int64_t pts_us);
-typedef void (*hxu_media_pic_fn)(void *ctx, const uint8_t *rgba, int stride, int64_t pts_us);
+/* planes[0] for RGBA; Y, U, V for I420. strides in bytes. */
+typedef void (*hxu_media_pic_fn)(void *ctx, const uint8_t *const planes[3], const int strides[3], int64_t pts_us);
 
 /* A decoder. read runs on one thread, audio on another, video on a third,
  * all at once, so keep their state apart. pts_us < 0 = carry on from the

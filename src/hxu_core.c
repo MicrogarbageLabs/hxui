@@ -619,10 +619,33 @@ hxu_image *hxu_image_new(hxu *ui, int w, int h, const uint32_t *argb) {
 }
 
 int hxu_image_update(hxu_image *img, int x, int y, int w, int h, const void *rgba, int stride) {
-    if (!img || !rgba || w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > img->w || y + h > img->h) return -1;
+    if (!img || img->yuv || !rgba || w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > img->w || y + h > img->h) return -1;
     if (!stride) stride = w * 4;
     if (stride < w * 4 || !img->ui->gfx->image_update) return -1;
     img->ui->gfx->image_update(img->ui, img->tex, x, y, w, h, rgba, stride);
+    return 0;
+}
+
+hxu_image *hxu_image_new_yuv(hxu *ui, int w, int h, int colorspace) {
+    if (w <= 0 || h <= 0 || !ui->gfx || !ui->gfx->yuv_new) return NULL;
+    hxu_image *img = zalloc(sizeof *img);
+    if (!img) return NULL;
+    img->ui = ui; img->w = w; img->h = h; img->yuv = 1;
+    img->tex = ui->gfx->yuv_new(ui, w, h, colorspace);
+    if (!img->tex) { HXU_FREE(img); return NULL; }
+    return img;
+}
+
+int hxu_image_update_yuv(hxu_image *img, const uint8_t *y, int ys, const uint8_t *u, int us, const uint8_t *v, int vs) {
+    if (!img || !img->yuv || !y || !u || !v) return -1;
+    int cw = (img->w + 1) / 2;
+    if (!ys) ys = img->w;
+    if (!us) us = cw;
+    if (!vs) vs = cw;
+    if (ys < img->w || us < cw || vs < cw) return -1;
+    const uint8_t *pl[3] = { y, u, v };
+    const int st[3] = { ys, us, vs };
+    img->ui->gfx->yuv_update(img->ui, img->tex, pl, st);
     return 0;
 }
 

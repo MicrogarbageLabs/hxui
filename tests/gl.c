@@ -39,6 +39,9 @@ static void draw_text(hxu_surface *s, hxu_canvas *c) {
     if (font) hxu_draw_text(c, font, HXU_DP(24), HXU_DP(10), HXU_DP(30), "HXUI text", -1, HXU_RGB(255, 60, 60));
 }
 static void draw_img(hxu_surface *s, hxu_canvas *c) { hxu_draw_image(c, img, hxu_bounds(s), 0); }
+static hxu_image *yuv1, *yuv2;
+static void draw_yuv1(hxu_surface *s, hxu_canvas *c) { hxu_draw_image(c, yuv1, hxu_bounds(s), 0); }
+static void draw_yuv2(hxu_surface *s, hxu_canvas *c) { hxu_draw_image(c, yuv2, hxu_bounds(s), 0); }
 
 static void scene(hxu *ui) {
     hxu_surface *R = hxu_root(ui);
@@ -156,6 +159,38 @@ int main(int argc, char **argv) {
         hxu_screenshot(ui, px);
         CHECK(near(at(248, 138), 255, 0, 255, 8) && near(at(248, 102), 16, 16, 16, 8) && near(at(212, 102), 255, 0, 0, 8),
               "updated pixels show (one now transparent), the rest stay: %d %d %d / %d %d %d", RGBP(at(248, 138)), RGBP(at(248, 102)));
+    }
+
+    /* YUV 4:2:0, converted in the shader. A 4x4 image, its quarters BT.601 limited-range
+       red, green, blue and white (chroma 2x2, one sample a quarter); then a BT.709 full-range
+       one: Y 128, U 128, V 200 is R 128 + 1.5748 * 72, G 128 - 0.4681 * 72, B 128 */
+    {
+        static const uint8_t Y[16] = { 81, 81, 145, 145,  81, 81, 145, 145,  41, 41, 235, 235,  41, 41, 235, 235 };
+        static const uint8_t U[4] = { 90, 54, 240, 128 }, V[4] = { 240, 34, 110, 128 };
+        yuv1 = hxu_image_new_yuv(ui, 4, 4, HXU_YUV_BT601);
+        CHECK(yuv1 && hxu_image_update_yuv(yuv1, Y, 0, U, 0, V, 0) == 0, "a 601 YUV image");
+        CHECK(hxu_image_update(yuv1, 0, 0, 1, 1, Y, 0) != 0, "RGBA updates are refused on it");
+        uint8_t y2[4] = { 128, 128, 128, 128 }, u2 = 128, v2 = 200;
+        yuv2 = hxu_image_new_yuv(ui, 2, 2, HXU_YUV_BT709 | HXU_YUV_FULL_RANGE);
+        CHECK(yuv2 && hxu_image_update_yuv(yuv2, y2, 2, &u2, 1, &v2, 1) == 0, "a 709 full-range YUV image");
+        hxu_surface_new(hxu_root(ui), &(hxu_surface_desc){ .name = "yuv1", .anchor = HXU_PIN(0, 0),
+            .l = HXU_DP(10), .t = HXU_DP(10), .r = HXU_DP(50), .b = HXU_DP(50), .draw = draw_yuv1 });
+        hxu_surface_new(hxu_root(ui), &(hxu_surface_desc){ .name = "yuv2", .anchor = HXU_PIN(0, 0),
+            .l = HXU_DP(70), .t = HXU_DP(10), .r = HXU_DP(90), .b = HXU_DP(30), .draw = draw_yuv2 });
+        hxu_step(ui, 0);
+        hxu_screenshot(ui, px);
+        CHECK(near(at(13, 13), 255, 0, 0, 6), "601 red: %d %d %d", RGBP(at(13, 13)));
+        CHECK(near(at(47, 13), 0, 255, 0, 6), "601 green: %d %d %d", RGBP(at(47, 13)));
+        CHECK(near(at(13, 47), 0, 0, 255, 6), "601 blue: %d %d %d", RGBP(at(13, 47)));
+        CHECK(near(at(47, 47), 255, 255, 255, 3), "601 white: %d %d %d", RGBP(at(47, 47)));
+        CHECK(near(at(80, 20), 241, 94, 128, 3), "709 full range: %d %d %d", RGBP(at(80, 20)));
+        hxu_set_flags(hxu_find(ui, "/yuv1"), HXU_GRAYED, 0);
+        hxu_step(ui, 0);
+        hxu_screenshot(ui, px);
+        uint32_t gy = at(13, 13);
+        CHECK(abs(R_(gy) - G_(gy)) < 3 && abs(G_(gy) - B_(gy)) < 3, "grayed YUV is gray: %d %d %d", RGBP(gy));
+        hxu_image_free(yuv1);
+        hxu_image_free(yuv2);
     }
     hxu_image_free(img);
     hxu_font_free(font);

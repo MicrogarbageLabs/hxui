@@ -37,6 +37,7 @@ typedef struct {
     int ms;                        /* length */
     int na, nv;                    /* packets read so far */
     int fail_at;                   /* read returns an error after this many packets; 0 never */
+    int yuv;                       /* pictures as I420 */
 } fake;
 
 static int f_read(void *self, void **out) {
@@ -66,11 +67,13 @@ static int f_audio(void *self, void *packet, hxu_media_pcm_fn emit, void *ctx) {
 }
 
 static int f_video(void *self, void *packet, hxu_media_pic_fn emit, void *ctx) {
-    (void)self;
     pkt *p = packet;
+    fake *f = self;
     uint8_t px[VW * VH * 4 + 8];
     memset(px, p->index & 255, sizeof px);
-    emit(ctx, px, VW * 4, (int64_t)p->index * 1000000 / FPS);
+    const uint8_t *pl[3] = { px, px + VW * VH, px + VW * VH + VW * VH / 4 };
+    const int st[3] = { f->yuv ? VW : VW * 4, VW / 2, VW / 2 };
+    emit(ctx, pl, st, (int64_t)p->index * 1000000 / FPS);
     return 0;
 }
 
@@ -80,7 +83,7 @@ static void f_close(void *self) { free(self); }
 static hxu_media_decoder fake_dec(int audio, int video, int ms) {
     fake *f = calloc(1, sizeof *f);
     f->audio = audio; f->video = video; f->ms = ms;
-    hxu_media_decoder d = { f, { audio ? RATE : 0, (uint8_t)(audio ? 2 : 0), video ? VW : 0, video ? VH : 0, ms * 1000 },
+    hxu_media_decoder d = { f, { .rate = audio ? RATE : 0, .channels = (uint8_t)(audio ? 2 : 0), .width = video ? VW : 0, .height = video ? VH : 0, .duration_us = ms * 1000 },
                             f_read, f_audio, f_video, f_free, NULL, f_close };
     return d;
 }
@@ -167,9 +170,11 @@ int main(void) {
         for (int i = 0; i < 4; i++) hxu_media_close(m[i]);
     }
 
-    /* pictures alone, on wall time */
+    /* pictures alone, on wall time, as YUV this time */
     {
         hxu_media_decoder d = fake_dec(0, 1, 600);
+        ((fake *)d.self)->yuv = 1;
+        d.info.format = HXU_MEDIA_I420;
         hxu_media *m = hxu_media_open(ui, &d, &(hxu_media_desc){ .mix = mix, .out = out });
         run r;
         play(&m, 1, &r, 3000);

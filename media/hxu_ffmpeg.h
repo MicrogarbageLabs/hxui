@@ -26,6 +26,7 @@ typedef struct {
     int max_width, max_height;   /* scale pictures down to fit; 0 = as they are */
     int no_audio, no_video;      /* leave a stream out */
     int threads;                 /* video decoding threads; 0 = FFmpeg picks */
+    int rgba;                    /* pictures as RGBA, converted here, instead of YUV for the shader */
 } hxu_ffmpeg_opts;
 
 /* Open url and fill dec. 0, or -1 with the reason on stderr. */

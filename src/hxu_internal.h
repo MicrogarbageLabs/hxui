@@ -55,6 +55,9 @@ typedef struct hxu_gfx {
     void  (*mask_free)(hxu *ui, void *m);
     void  (*flush)(hxu *ui);                                  /* draw what's batched now */
     void  (*image_update)(hxu *ui, void *img, int x, int y, int w, int h, const void *rgba, int stride);
+    /* YUV 4:2:0 images (HXU_YUV_*), drawn as images: converted in the shader */
+    void *(*yuv_new)(hxu *ui, int w, int h, int colorspace);
+    void  (*yuv_update)(hxu *ui, void *img, const uint8_t *const planes[3], const int strides[3]);
 } hxu_gfx;
 
 /* ---- the platform ------------------------------------------------------------ */
@@ -102,7 +105,7 @@ struct hxu_surface {
     uint8_t      dirty;       /* its cache must be drawn again */
 };
 
-struct hxu_image { hxu *ui; void *tex; int w, h; };
+struct hxu_image { hxu *ui; void *tex; int w, h, yuv; };
 
 struct hxu_canvas {
     hxu         *ui;

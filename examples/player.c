@@ -4,8 +4,10 @@
  *    player movie.mp4                    one, letterboxed in the window
  *    player a.mp4 b.webm http://...      several at once, in a grid, each
  *                                        with its own sound (panned apart)
- *    player --selftest clip.mp4          play it headless-fast and check the
- *                                        pictures kept to the sound
+ *    player --selftest clip.mp4          play it and check the pictures kept
+ *                                        to the sound
+ *    player --rgba ...                   convert pictures to RGBA on the CPU
+ *                                        instead of YUV in the shader
  *
  *  Esc or closing the window quits; it quits by itself when all have ended.
  *  HXU_VERBOSE=1 prints what was opened.
@@ -38,9 +40,12 @@ static int on_root(hxu_surface *s, hxu_event *e) {
 }
 
 int main(int argc, char **argv) {
-    int selftest = argc > 1 && !strcmp(argv[1], "--selftest");
-    int first = selftest ? 2 : 1;
-    if (argc <= first) { fprintf(stderr, "usage: player [--selftest] file-or-url ...\n"); return 2; }
+    int first = 1, selftest = 0, rgba = 0;
+    for (; first < argc && argv[first][0] == '-' && argv[first][1] == '-'; first++) {
+        if (!strcmp(argv[first], "--selftest")) selftest = 1;
+        else if (!strcmp(argv[first], "--rgba")) rgba = 1;
+    }
+    if (argc <= first) { fprintf(stderr, "usage: player [--selftest] [--rgba] file-or-url ...\n"); return 2; }
 
     ui = hxu_open(&(hxu_desc){ .title = "hxui player", .width = HXU_DP(960), .height = HXU_DP(540) });
     if (!ui) { fprintf(stderr, "no display\n"); return 1; }
@@ -63,14 +68,15 @@ int main(int argc, char **argv) {
     int cols = n <= 1 ? 1 : n <= 4 ? 2 : 3, rows = (n + cols - 1) / cols;
     for (int i = 0; i < n; i++) {
         hxu_media_decoder dec;
-        if (hxu_ffmpeg_open(&dec, argv[first + i], NULL)) continue;
+        if (hxu_ffmpeg_open(&dec, argv[first + i], &(hxu_ffmpeg_opts){ .rgba = rgba })) continue;
         int8_t pan = cols > 1 ? (int8_t)(((i % cols) * 2 - (cols - 1)) * 48 / (cols - 1)) : 0;
         hxu_media *m = hxu_media_open(ui, &dec, &(hxu_media_desc){ .mix = out ? mix : NULL, .out = out, .pan = pan });
         if (!m) continue;
         const hxu_media_info *in = hxu_media_info_of(m);
         if (getenv("HXU_VERBOSE"))
-            printf("%s: %dx%d, %u Hz x %d, %.1f s\n", argv[first + i], in->width, in->height, in->rate, in->channels,
-                   in->duration_us / 1e6);
+            printf("%s: %dx%d %s, %u Hz x %d, %.1f s\n", argv[first + i], in->width, in->height,
+                   in->format == HXU_MEDIA_I420 ? (in->colorspace & HXU_YUV_BT709 ? "YUV 709" : "YUV 601") : "RGBA",
+                   in->rate, in->channels, in->duration_us / 1e6);
         int c = np % cols, r = np / cols;
         float x0 = (float)c / cols, y0 = (float)r / rows, x1 = (float)(c + 1) / cols, y1 = (float)(r + 1) / rows;
         hxu_media_surface(root, &(hxu_surface_desc){ .name = "video", .anchor = (hxu_anchor){ HXU_Q16(x0), HXU_Q16(y0), HXU_Q16(x1), HXU_Q16(y1) },

@@ -86,7 +86,9 @@ $(B)/sync.mp4: | $(B)
 test-ffmpeg: $(B)/sync.mp4 player
 	$(CC) $(WARN) $(SAN) $(INC) -Imedia -I$(HXMIX)/include tests/ffmpeg.c media/hxu_ffmpeg.c $(FFMPEG) -o $(B)/ffmpeg
 	$(B)/ffmpeg $(B)/sync.mp4
+	$(B)/ffmpeg $(B)/sync.mp4 rgba
 	$(B)/player --selftest $(B)/sync.mp4
+	$(B)/player --selftest --rgba $(B)/sync.mp4
 
 win: | $(B)
 	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) examples/demo.c $(CORE) $(WIN) -static -lgdi32 -luser32 -o $(B)/demo.exe

@@ -277,6 +277,15 @@ void       hxu_image_free(hxu_image *img);
 int        hxu_image_update(hxu_image *img, int x, int y, int w, int h, const void *rgba, int stride);
 void       hxu_image_size(const hxu_image *img, int *w, int *h);
 
+/* YUV 4:2:0 images (I420: a Y plane, then U and V at half the width and height,
+ * rounded up), for video: the planes go to the GPU as they are and the shader
+ * turns them into RGB, so the CPU converts nothing. Drawn like any image. */
+enum { HXU_YUV_BT601 = 0, HXU_YUV_BT709 = 1,   /* the matrix: SD video, HD video */
+       HXU_YUV_FULL_RANGE = 2 };               /* Y and UV use 0..255 (JPEG), not 16..235/240 */
+hxu_image *hxu_image_new_yuv(hxu *ui, int w, int h, int colorspace);   /* starts black */
+int        hxu_image_update_yuv(hxu_image *img, const uint8_t *y, int y_stride,
+                                const uint8_t *u, int u_stride, const uint8_t *v, int v_stride);
+
 /* ---- text ---------------------------------------------------------------------
  * TrueType / OpenType (glyf outlines) through stb_truetype. Sizes are em
  * sizes in units (HXU_DP(14) is a 14 dp font), so text follows the DPI

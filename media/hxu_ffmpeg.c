@@ -9,7 +9,10 @@
  *  up the frames it was holding back.
  *
  *  Sound comes out as int16 at the source's own rate (hxmix resamples),
- *  stereo or mono; pictures as RGBA.
+ *  stereo or mono. Pictures come out as YUV 4:2:0 for the shader to
+ *  convert: straight from the decoder when it already makes that at the
+ *  size wanted (H.264, HEVC, VP9 and AV1 usually do), else through
+ *  swscale; or as RGBA with hxu_ffmpeg_opts.rgba.
  *
  *  Public domain (CC0). No warranty.
  * ============================================================ */
@@ -44,8 +47,9 @@ typedef struct {
     AVCodecContext  *vc;
     struct SwsContext *sws;
     AVFrame         *vf;
-    uint8_t         *rgba;
-    int              w, h;
+    uint8_t         *buf;               /* a converted picture: RGBA, or Y, U, V */
+    int              w, h, yuv, hd, full;   /* hd: BT.709; full: 0..255 */
+    enum AVPixelFormat yuv_fmt;         /* what to convert to: yuv420p, or yuvj420p for full range */
 } ff;
 
 static int interrupted(void *p) { return atomic_load(&((ff *)p)->abort); }
@@ -111,15 +115,38 @@ static int ff_video(void *self, void *packet, hxu_media_pic_fn emit, void *ctx) 
     if (avcodec_send_packet(f->vc, p->data || p->side_data_elems ? p : NULL) < 0 && p->data) return -1;
     AVRational tb = f->fmt->streams[f->vi]->time_base;
     while (avcodec_receive_frame(f->vc, f->vf) == 0) {
-        f->sws = sws_getCachedContext(f->sws, f->vf->width, f->vf->height, (enum AVPixelFormat)f->vf->format,
-                                      f->w, f->h, AV_PIX_FMT_RGBA, SWS_BILINEAR, NULL, NULL, NULL);
-        if (f->sws) {
-            uint8_t *dst[4] = { f->rgba, NULL, NULL, NULL };
-            int stride[4] = { f->w * 4, 0, 0, 0 };
-            sws_scale(f->sws, (const uint8_t *const *)f->vf->data, f->vf->linesize, 0, f->vf->height, dst, stride);
-            emit(ctx, f->rgba, f->w * 4, us_of(f, f->vf->best_effort_timestamp, tb));
+        AVFrame *v = f->vf;
+        int64_t t = us_of(f, v->best_effort_timestamp, tb);
+        if (f->yuv && (v->format == AV_PIX_FMT_YUV420P || v->format == AV_PIX_FMT_YUVJ420P) &&
+            v->width == f->w && v->height == f->h) {          /* as it is: nothing to convert */
+            const uint8_t *pl[3] = { v->data[0], v->data[1], v->data[2] };
+            const int st[3] = { v->linesize[0], v->linesize[1], v->linesize[2] };
+            emit(ctx, pl, st, t);
+        } else {
+            f->sws = sws_getCachedContext(f->sws, v->width, v->height, (enum AVPixelFormat)v->format, f->w, f->h,
+                                          f->yuv ? f->yuv_fmt : AV_PIX_FMT_RGBA, SWS_BILINEAR, NULL, NULL, NULL);
+            if (f->sws && !f->yuv) {                         /* RGBA: say the matrix and range, or swscale assumes BT.601 */
+                int *inv, *tab, sr, dr, br, con, sat;
+                if (sws_getColorspaceDetails(f->sws, &inv, &sr, &tab, &dr, &br, &con, &sat) >= 0)
+                    sws_setColorspaceDetails(f->sws, sws_getCoefficients(f->hd ? SWS_CS_ITU709 : SWS_CS_ITU601),
+                                             f->full, tab, 1, br, con, sat);
+            }
+            if (f->sws) {
+                int cw = (f->w + 1) / 2, ch = (f->h + 1) / 2;
+                uint8_t *dst[4] = { f->buf, NULL, NULL, NULL };
+                int st[4] = { f->w * 4, 0, 0, 0 };
+                if (f->yuv) {
+                    dst[1] = f->buf + (size_t)f->w * f->h;
+                    dst[2] = dst[1] + (size_t)cw * ch;
+                    st[0] = f->w; st[1] = st[2] = cw;
+                }
+                sws_scale(f->sws, (const uint8_t *const *)v->data, v->linesize, 0, v->height, dst, st);
+                const uint8_t *pl[3] = { dst[0], dst[1], dst[2] };
+                const int pst[3] = { st[0], st[1], st[2] };
+                emit(ctx, pl, pst, t);
+            }
         }
-        av_frame_unref(f->vf);
+        av_frame_unref(v);
     }
     return 0;
 }
@@ -137,7 +164,7 @@ static void ff_close(void *self) {
     av_frame_free(&f->af);
     av_frame_free(&f->vf);
     free(f->pcm);
-    av_free(f->rgba);
+    av_free(f->buf);
     avformat_close_input(&f->fmt);
     free(f);
 }
@@ -205,12 +232,22 @@ int hxu_ffmpeg_open(hxu_media_decoder *dec, const char *url, const hxu_ffmpeg_op
         if (o->max_width > 0 && w > o->max_width) { h = (int)((int64_t)h * o->max_width / w); w = o->max_width; }
         if (o->max_height > 0 && h > o->max_height) { w = (int)((int64_t)w * o->max_height / h); h = o->max_height; }
         f->w = w & ~1; f->h = h & ~1;
-        if (f->w <= 0 || f->h <= 0 || !(f->vf = av_frame_alloc()) ||
-            !(f->rgba = av_malloc((size_t)f->w * (size_t)f->h * 4))) {
+        f->yuv = !o->rgba;
+        /* the matrix and range: as the stream says, else BT.709 for HD and BT.601 for SD */
+        int full = f->vc->color_range == AVCOL_RANGE_JPEG || f->vc->pix_fmt == AV_PIX_FMT_YUVJ420P ||
+                   f->vc->pix_fmt == AV_PIX_FMT_YUVJ422P || f->vc->pix_fmt == AV_PIX_FMT_YUVJ444P;
+        enum AVColorSpace sp = f->vc->colorspace;
+        int hd = sp == AVCOL_SPC_BT709 || (sp != AVCOL_SPC_BT470BG && sp != AVCOL_SPC_SMPTE170M && f->vc->height >= 720);
+        f->yuv_fmt = full ? AV_PIX_FMT_YUVJ420P : AV_PIX_FMT_YUV420P;
+        f->hd = hd; f->full = full;
+        size_t bytes = f->yuv ? (size_t)f->w * f->h * 3 / 2 : (size_t)f->w * f->h * 4;
+        if (f->w <= 0 || f->h <= 0 || !(f->vf = av_frame_alloc()) || !(f->buf = av_malloc(bytes))) {
             avcodec_free_context(&f->vc);
         } else {
             dec->info.width = f->w;
             dec->info.height = f->h;
+            dec->info.format = f->yuv ? HXU_MEDIA_I420 : HXU_MEDIA_RGBA;
+            dec->info.colorspace = (hd ? HXU_YUV_BT709 : HXU_YUV_BT601) | (full ? HXU_YUV_FULL_RANGE : 0);
         }
     }
     if (!f->ac && !f->vc) { fprintf(stderr, "hxu_ffmpeg: %s: nothing it can decode\n", url); ff_close(f); return -1; }

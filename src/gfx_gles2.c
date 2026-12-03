@@ -27,17 +27,19 @@ typedef struct {
 #undef X
 } glfn;
 
-typedef struct { GLuint tex; int w, h; } gtex;
+typedef struct { GLuint tex; int w, h; GLuint u, v; int cs; } gtex;   /* u, v: a YUV image's chroma planes */
 typedef struct { gtex t; GLuint fbo; } gtarget;
 typedef struct { GLuint fbo; int w, h, flip; } gframe;
 
 typedef struct {
     glfn     gl;
     GLuint   prog, vbo, ibo, white;
-    GLint    u_xf, u_tex;
+    GLint    u_xf, u_tex, u_tex1, u_tex2, u_yuv[3];
     float    v[MAXQ * 4 * VFLOATS];
     int      nq;
     GLuint   cur_tex;             /* bound for the current batch */
+    GLuint   cur_u, cur_v;        /* units 1 and 2, for YUV */
+    int      cur_cs;              /* the YUV matrix in the uniforms; -1 none */
     gframe   frame, stack[16];
     int      depth;
     char     renderer[128];
@@ -74,14 +76,20 @@ static const char *FS =
     "#endif\n"
     "#endif\n"
     "uniform sampler2D u_tex;\n"
+    "uniform sampler2D u_tex1;\n"   /* YUV: the U and V planes; Y is u_tex */
+    "uniform sampler2D u_tex2;\n"
+    "uniform vec4 u_yuv[3];\n"      /* rows of R, G, B from (Y, U, V, 1) */
     "varying vec2 v_local;\n"
     "varying vec2 v_half;\n"
-    "varying vec4 v_params;\n"   /* radius, stroke, 0 shape / 1 image / 2 mask, gray */
+    "varying vec4 v_params;\n"   /* radius, stroke, 0 shape / 1 image / 2 mask / 3 YUV, gray */
     "varying vec4 v_color;\n"
     "varying vec2 v_uv;\n"
     "void main() {\n"
     "  vec4 c = v_color;\n"
-    "  if (v_params.z > 1.5) {\n"
+    "  if (v_params.z > 2.5) {\n"
+    "    vec4 p = vec4(texture2D(u_tex, v_uv).a, texture2D(u_tex1, v_uv).a, texture2D(u_tex2, v_uv).a, 1.0);\n"
+    "    c *= vec4(clamp(vec3(dot(p, u_yuv[0]), dot(p, u_yuv[1]), dot(p, u_yuv[2])), 0.0, 1.0), 1.0);\n"
+    "  } else if (v_params.z > 1.5) {\n"
     "    c *= texture2D(u_tex, v_uv).a;\n"
     "  } else if (v_params.z > 0.5) {\n"
     "    c *= texture2D(u_tex, v_uv);\n"
@@ -143,10 +151,43 @@ static void bind_tex(gd *d, GLuint t) {
     d->cur_tex = t;
 }
 
+/* the rows that turn normalised Y, U, V into R, G, B, for each matrix and range */
+static void yuv_rows(int cs, float rows[3][4]) {
+    float kr = (cs & HXU_YUV_BT709) ? 0.2126f : 0.299f, kb = (cs & HXU_YUV_BT709) ? 0.0722f : 0.114f, kg = 1 - kr - kb;
+    float ys = 1, y0 = 0, cs_ = 1;                 /* full range */
+    if (!(cs & HXU_YUV_FULL_RANGE)) { ys = 255.0f / 219.0f; y0 = 16.0f / 255.0f; cs_ = 255.0f / 224.0f; }
+    float rv = 2 * (1 - kr) * cs_, bu = 2 * (1 - kb) * cs_;
+    float gu = -2 * kb * (1 - kb) / kg * cs_, gv = -2 * kr * (1 - kr) / kg * cs_;
+    float k[3][3] = { { ys, 0, rv }, { ys, gu, gv }, { ys, bu, 0 } };
+    for (int i = 0; i < 3; i++) {
+        rows[i][0] = k[i][0]; rows[i][1] = k[i][1]; rows[i][2] = k[i][2];
+        rows[i][3] = -k[i][0] * y0 - (k[i][1] + k[i][2]) * 0.5f;   /* chroma is centred on 0.5 */
+    }
+}
+
+static void bind_yuv(gd *d, const gtex *t) {
+    if (t->tex == d->cur_tex && t->u == d->cur_u && t->v == d->cur_v && t->cs == d->cur_cs) return;
+    flush(d);
+    d->gl.ActiveTexture(GL_TEXTURE0 + 1);
+    d->gl.BindTexture(GL_TEXTURE_2D, t->u);
+    d->gl.ActiveTexture(GL_TEXTURE0 + 2);
+    d->gl.BindTexture(GL_TEXTURE_2D, t->v);
+    d->gl.ActiveTexture(GL_TEXTURE0);
+    d->gl.BindTexture(GL_TEXTURE_2D, t->tex);
+    d->cur_tex = t->tex; d->cur_u = t->u; d->cur_v = t->v;
+    if (t->cs != d->cur_cs) {
+        float r[3][4];
+        yuv_rows(t->cs, r);
+        for (int i = 0; i < 3; i++) d->gl.Uniform4f(d->u_yuv[i], r[i][0], r[i][1], r[i][2], r[i][3]);
+        d->cur_cs = t->cs;
+    }
+}
+
 static void g_quad(hxu *ui, const hxu_quad *q) {
     gd *d = GD(ui);
-    int img = q->img != NULL;
-    if (img) bind_tex(d, ((gtex *)q->img)->tex);
+    int img = q->img != NULL, yuv = img && ((gtex *)q->img)->u;
+    if (yuv) bind_yuv(d, q->img);
+    else if (img) bind_tex(d, ((gtex *)q->img)->tex);
     if (d->nq == MAXQ) flush(d);
     float pad = img ? 0.0f : 1.0f;     /* room for the anti-aliased edge */
     float cx = (q->x0 + q->x1) * 0.5f, cy = (q->y0 + q->y1) * 0.5f;
@@ -160,7 +201,7 @@ static void g_quad(hxu *ui, const hxu_quad *q) {
         p[0] = xs[i]; p[1] = ys[j];
         p[2] = xs[i] - cx; p[3] = ys[j] - cy;
         p[4] = hx; p[5] = hy;
-        p[6] = q->radius; p[7] = q->stroke; p[8] = !img ? 0.0f : q->mask ? 2.0f : 1.0f; p[9] = q->gray;
+        p[6] = q->radius; p[7] = q->stroke; p[8] = !img ? 0.0f : yuv ? 3.0f : q->mask ? 2.0f : 1.0f; p[9] = q->gray;
         p[10] = q->r; p[11] = q->g; p[12] = q->b; p[13] = q->a;
         p[14] = us[i]; p[15] = vs[j];
     }
@@ -214,6 +255,7 @@ static void *g_image_new(hxu *ui, int w, int h, const uint32_t *argb) {
     gd *d = GD(ui);
     gtex *t = HXU_MALLOC(sizeof *t);
     if (!t) return NULL;
+    memset(t, 0, sizeof *t);
     if (!argb) {                                               /* transparent, to be updated */
         t->tex = make_tex(d, w, h, NULL);
         t->w = w; t->h = h;
@@ -256,14 +298,58 @@ static void g_image_free(hxu *ui, void *p) {
     gtex *t = p;
     flush(d);
     if (d->cur_tex == t->tex) d->cur_tex = d->white;
+    if (t->u) {
+        if (d->cur_u == t->u) d->cur_u = 0;
+        if (d->cur_v == t->v) d->cur_v = 0;
+        d->gl.DeleteTextures(1, &t->u);
+        d->gl.DeleteTextures(1, &t->v);
+    }
     d->gl.DeleteTextures(1, &t->tex);
     HXU_FREE(t);
+}
+
+/* YUV 4:2:0: three one-byte planes, chroma at half size each way, black to start */
+static void *g_yuv_new(hxu *ui, int w, int h, int cs) {
+    gd *d = GD(ui);
+    int cw = (w + 1) / 2, ch = (h + 1) / 2;
+    gtex *t = HXU_MALLOC(sizeof *t);
+    uint8_t *fill = HXU_MALLOC((size_t)w * (size_t)h);
+    if (!t || !fill) { HXU_FREE(t); HXU_FREE(fill); return NULL; }
+    memset(t, 0, sizeof *t);
+    memset(fill, (cs & HXU_YUV_FULL_RANGE) ? 0 : 16, (size_t)w * (size_t)h);
+    t->tex = make_tex_fmt(d, w, h, GL_ALPHA, fill);
+    memset(fill, 128, (size_t)cw * (size_t)ch);
+    t->u = make_tex_fmt(d, cw, ch, GL_ALPHA, fill);
+    t->v = make_tex_fmt(d, cw, ch, GL_ALPHA, fill);
+    t->w = w; t->h = h; t->cs = cs;
+    HXU_FREE(fill);
+    return t;
+}
+
+static void plane(gd *d, GLuint tex, int w, int h, const uint8_t *p, int stride) {
+    d->gl.BindTexture(GL_TEXTURE_2D, tex);
+    if (stride == w) d->gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_ALPHA, GL_UNSIGNED_BYTE, p);
+    else for (int r = 0; r < h; r++)            /* ES 2 has no row length */
+        d->gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, r, w, 1, GL_ALPHA, GL_UNSIGNED_BYTE, p + (size_t)r * (size_t)stride);
+}
+
+static void g_yuv_update(hxu *ui, void *img, const uint8_t *const pl[3], const int stride[3]) {
+    gd *d = GD(ui);
+    gtex *t = img;
+    int cw = (t->w + 1) / 2, ch = (t->h + 1) / 2;
+    flush(d);
+    d->gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    plane(d, t->tex, t->w, t->h, pl[0], stride[0]);
+    plane(d, t->u, cw, ch, pl[1], stride[1]);
+    plane(d, t->v, cw, ch, pl[2], stride[2]);
+    d->gl.BindTexture(GL_TEXTURE_2D, d->cur_tex);
 }
 
 static void *g_target_new(hxu *ui, int w, int h) {
     gd *d = GD(ui);
     gtarget *t = HXU_MALLOC(sizeof *t);
     if (!t) return NULL;
+    memset(t, 0, sizeof *t);
     t->t.tex = make_tex(d, w, h, NULL);
     t->t.w = w; t->t.h = h;
     d->gl.GenFramebuffers(1, &t->fbo);
@@ -317,6 +403,7 @@ static void *g_mask_new(hxu *ui, int w, int h) {
     gtex *t = HXU_MALLOC(sizeof *t);
     uint8_t *zero = HXU_MALLOC((size_t)w * (size_t)h);
     if (!t || !zero) { HXU_FREE(t); HXU_FREE(zero); return NULL; }
+    memset(t, 0, sizeof *t);
     memset(zero, 0, (size_t)w * (size_t)h);
     t->tex = make_tex_fmt(d, w, h, GL_ALPHA, zero);
     t->w = w; t->h = h;
@@ -355,7 +442,7 @@ static int g_read(hxu *ui, uint32_t *argb) {
 const hxu_gfx hxu_gles2 = {
     "gles2", g_begin, g_end, g_quad, g_scissor, g_image_new, g_image_free,
     g_target_new, g_target_free, g_target_begin, g_target_end, g_target_image, g_read,
-    g_mask_new, g_mask_update, g_image_free, g_flush, g_image_update
+    g_mask_new, g_mask_update, g_image_free, g_flush, g_image_update, g_yuv_new, g_yuv_update
 };
 
 /* ---- setting up ------------------------------------------------------------------ */
@@ -390,7 +477,15 @@ int hxu_gles2_init(hxu *ui, void *(*getproc)(const char *)) {
     d->gl.UseProgram(d->prog);
     d->u_xf = d->gl.GetUniformLocation(d->prog, "u_xf");
     d->u_tex = d->gl.GetUniformLocation(d->prog, "u_tex");
+    d->u_tex1 = d->gl.GetUniformLocation(d->prog, "u_tex1");
+    d->u_tex2 = d->gl.GetUniformLocation(d->prog, "u_tex2");
     d->gl.Uniform1i(d->u_tex, 0);
+    d->gl.Uniform1i(d->u_tex1, 1);
+    d->gl.Uniform1i(d->u_tex2, 2);
+    d->u_yuv[0] = d->gl.GetUniformLocation(d->prog, "u_yuv[0]");
+    d->u_yuv[1] = d->gl.GetUniformLocation(d->prog, "u_yuv[1]");
+    d->u_yuv[2] = d->gl.GetUniformLocation(d->prog, "u_yuv[2]");
+    d->cur_cs = -1;
 
     /* the index buffer never changes: two triangles a quad. Built, uploaded, freed. */
     uint16_t *idx = HXU_MALLOC(sizeof(uint16_t) * MAXQ * 6);

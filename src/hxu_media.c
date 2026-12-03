@@ -202,15 +202,26 @@ static void *audio_thread(void *arg) {
     return NULL;
 }
 
-static void pic_emit(void *ctx, const uint8_t *rgba, int stride, int64_t pts) {
+/* a frame's planes, packed tight in a slot: RGBA, or Y then U then V */
+static void plane_copy(uint8_t *dst, int w, int h, const uint8_t *src, int stride) {
+    for (int y = 0; y < h; y++) memcpy(dst + (size_t)y * (size_t)w, src + (size_t)y * (size_t)stride, (size_t)w);
+}
+
+static void pic_emit(void *ctx, const uint8_t *const pl[3], const int st[3], int64_t pts) {
     hxu_media *m = ctx;
-    int w = m->dec.info.width, h = m->dec.info.height;
+    int w = m->dec.info.width, h = m->dec.info.height, cw = (w + 1) / 2, ch = (h + 1) / 2;
     mx_lock(&m->mx);
     while (m->sn == m->ns && !atomic_load(&m->quit)) cv_wait(&m->cv, &m->mx);
     if (atomic_load(&m->quit)) { mx_unlock(&m->mx); return; }
     slot *s = &m->s[m->sw];
     mx_unlock(&m->mx);
-    for (int y = 0; y < h; y++) memcpy(s->px + (size_t)y * (size_t)w * 4, rgba + (size_t)y * (size_t)stride, (size_t)w * 4);
+    if (m->dec.info.format == HXU_MEDIA_I420) {
+        plane_copy(s->px, w, h, pl[0], st[0]);
+        plane_copy(s->px + (size_t)w * (size_t)h, cw, ch, pl[1], st[1]);
+        plane_copy(s->px + (size_t)w * (size_t)h + (size_t)cw * (size_t)ch, cw, ch, pl[2], st[2]);
+    } else {
+        plane_copy(s->px, w * 4, h, pl[0], st[0]);
+    }
     m->vpts = pts >= 0 ? pts : m->vpts;
     mx_lock(&m->mx);
     s->pts = m->vpts;
@@ -289,7 +300,14 @@ int hxu_media_update(hxu_media *m) {
     }
     mx_unlock(&m->mx);
     if (pick < 0) return 0;
-    hxu_image_update(m->img, 0, 0, m->dec.info.width, m->dec.info.height, m->s[pick].px, 0);
+    {
+        int w = m->dec.info.width, h = m->dec.info.height, cw = (w + 1) / 2, ch = (h + 1) / 2;
+        const uint8_t *px = m->s[pick].px;
+        if (m->dec.info.format == HXU_MEDIA_I420)
+            hxu_image_update_yuv(m->img, px, w, px + (size_t)w * h, cw, px + (size_t)w * h + (size_t)cw * ch, cw);
+        else
+            hxu_image_update(m->img, 0, 0, w, h, px, 0);
+    }
     mx_lock(&m->mx);
     m->shown_pts = m->s[pick].pts;
     if (!m->shown && m->lane < 0) { m->wall = 1; m->wall0 = now_us(); m->pts0 = m->shown_pts; }
@@ -371,8 +389,12 @@ hxu_media *hxu_media_open(hxu *ui, const hxu_media_decoder *dec, const hxu_media
         m->ns = m->d.frames > 0 ? m->d.frames : 3;
         m->s = calloc((size_t)m->ns, sizeof *m->s);
         int ok = m->s != NULL;
-        for (int i = 0; ok && i < m->ns; i++) ok = (m->s[i].px = malloc((size_t)in->width * (size_t)in->height * 4)) != NULL;
-        if (ok) m->img = hxu_image_new(ui, in->width, in->height, NULL);
+        int yuv = in->format == HXU_MEDIA_I420;
+        size_t cw = (size_t)(in->width + 1) / 2, ch = (size_t)(in->height + 1) / 2;
+        size_t bytes = yuv ? (size_t)in->width * (size_t)in->height + 2 * cw * ch : (size_t)in->width * (size_t)in->height * 4;
+        for (int i = 0; ok && i < m->ns; i++) ok = (m->s[i].px = malloc(bytes)) != NULL;
+        if (ok) m->img = yuv ? hxu_image_new_yuv(ui, in->width, in->height, in->colorspace)
+                             : hxu_image_new(ui, in->width, in->height, NULL);
         if (!m->img) { hxu_media_close(m); return NULL; }
     }
     if (th_start(&m->t_read, reader, m) || (m->lane >= 0 && th_start(&m->t_audio, audio_thread, m)) ||
