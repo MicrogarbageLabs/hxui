@@ -16,6 +16,7 @@
  *  Public domain (CC0). No warranty.
  * ============================================================ */
 #include "hxu_ffmpeg.h"
+#include "hxu_audio.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -104,14 +105,9 @@ int main(int argc, char **argv) {
     ui = hxu_open(&(hxu_desc){ .title = "hxui player", .width = HXU_DP(960), .height = HXU_DP(540) });
     if (!ui) { fprintf(stderr, "no display\n"); return 1; }
 
-    hxm_config cfg;
-    hxm_config_default(&cfg, hxm_out_native_rate());
-    cfg.streams = MAXP;
-    cfg.voices = MAXP + 4;
-    cfg.stream_ring_frames = cfg.rate / 2;           /* half a second: room for a network hiccup */
-    hxmix *mix = hxm_create(&cfg);
-    hxm_out *out = mix ? hxm_out_start(mix, 0) : NULL;
-    if (!out) fprintf(stderr, "player: no sound device: pictures only\n");
+    /* the UI's sound: a lane for each player; the players find it themselves */
+    if (hxu_audio_init(ui, &(hxu_audio_desc){ .streams = MAXP, .no_echo = 1 }))
+        fprintf(stderr, "player: no sound device: pictures only\n");
 
     hxu_surface *root = hxu_root(ui);
     hxu_set_draw(root, draw_bg);
@@ -124,7 +120,7 @@ int main(int argc, char **argv) {
         hxu_media_decoder dec;
         if (hxu_ffmpeg_open(&dec, argv[first + i], &(hxu_ffmpeg_opts){ .rgba = rgba })) continue;
         int8_t pan = cols > 1 ? (int8_t)(((i % cols) * 2 - (cols - 1)) * 48 / (cols - 1)) : 0;
-        hxu_media *m = hxu_media_open(ui, &dec, &(hxu_media_desc){ .mix = out ? mix : NULL, .out = out, .pan = pan });
+        hxu_media *m = hxu_media_open(ui, &dec, &(hxu_media_desc){ .pan = pan });
         if (!m) continue;
         const hxu_media_info *in = hxu_media_info_of(m);
         if (getenv("HXU_VERBOSE"))
@@ -184,8 +180,6 @@ int main(int argc, char **argv) {
                worst / 1000.0, pause_drift / 1000.0, seek_to / 1e6, after_seek / 1e6);
     }
     for (int i = 0; i < np; i++) hxu_media_close(pl[i]);
-    hxu_close(ui);
-    hxm_out_stop(out);
-    hxm_destroy(mix);
+    hxu_close(ui);                                   /* and the sound with it */
     return code;
 }

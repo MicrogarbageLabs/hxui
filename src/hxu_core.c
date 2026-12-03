@@ -913,6 +913,7 @@ fail:
 
 void hxu_close(hxu *ui) {
     if (!ui) return;
+    if (ui->audio_close) ui->audio_close(ui);  /* the sound stops first */
     bury(ui);
     destroy(ui->root);                     /* and everything under it */
     hxu__rec_free(ui);

@@ -11,6 +11,8 @@
  *  - anchors: the tiles keep their share of the panel, the slider
  *    stretches, the badge is scale-locked
  *  - text: labels, a live value, and a text field (click it and type)
+ *  - sound (hxu_audio, through hxmix): the buttons tick, the tiles pluck
+ *    notes of a scale, and the slider is the master volume
  *
  *  The font is DejaVu Sans (Segoe UI on Windows), or HXU_FONT=/path/to.ttf.
  *
@@ -22,7 +24,9 @@
  * ============================================================ */
 #define _DEFAULT_SOURCE
 #include "hxui.h"
+#include "hxu_audio.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,6 +40,36 @@ static hxu_evt EV_CLICK;
 static hxu_surface *panel, *track, *knob;
 static float slider = 0.3f;
 static int clicks_seen;
+static int snd_tick = -1, snd_pluck = -1;
+
+/* the sounds, made here: a short tick, and a plucked tone with an envelope that dies away */
+#define SR 48000
+static int16_t tick_pcm[SR / 50], pluck_pcm[SR * 3 / 4];
+static void make_sounds(void) {
+    hxmix *m = hxu_audio_mixer(ui);
+    if (!m) return;
+    for (int i = 0; i < SR / 50; i++)
+        tick_pcm[i] = (int16_t)(9000 * exp(-i / 90.0) * sin(i * 2 * 3.14159265 * 2400 / SR));
+    for (int i = 0; i < SR * 3 / 4; i++) {
+        double t = (double)i / SR;
+        pluck_pcm[i] = (int16_t)(7000 * exp(-t * 5) * (sin(t * 2 * 3.14159265 * 330) + 0.3 * sin(t * 4 * 3.14159265 * 330)));
+    }
+    hxm_sound s = { .data = tick_pcm, .frames = SR / 50, .format = HXM_S16, .channels = 1, .rate = SR, .volume = HXM_UNITY };
+    snd_tick = hxm_sound_add(m, &s);
+    s.data = pluck_pcm; s.frames = SR * 3 / 4; s.reverb = 4;   /* a touch of the room */
+    snd_pluck = hxm_sound_add(m, &s);
+    hxm_master(m, (uint16_t)(slider * HXM_UNITY));
+}
+
+/* tile n plucks the n-th note of a pentatonic scale, panned by where the tile sits */
+static void pluck(int n) {
+    static const int semis[6] = { 0, 2, 4, 7, 9, 12 };
+    hxmix *m = hxu_audio_mixer(ui);
+    if (!m || snd_pluck < 0 || n < 0 || n > 5) return;
+    hxm_play_opts o = { .set = HXM_SET_RATIO | HXM_SET_PAN, .ratio = HXM_RATIO(pow(2, semis[n] / 12.0)),
+                        .pan = (int8_t)((n % 3 - 1) * 50) };
+    hxm_play(m, snd_pluck, &o);
+}
 static hxu_font *font;
 
 /* text centred in a rect, if there's a font */
@@ -225,6 +259,7 @@ static void draw_knob(hxu_surface *s, hxu_canvas *c) { hxu_fill(c, hxu_bounds(s)
 
 static void set_slider(float v) {
     slider = v < 0 ? 0 : v > 1 ? 1 : v;
+    if (hxu_audio_mixer(ui)) hxm_master(hxu_audio_mixer(ui), (uint16_t)(slider * HXM_UNITY));   /* the level is the volume */
     /* the knob rides the track: its anchor point is the value */
     hxu_set_anchor(knob, HXU_PIN(slider, 0.5), HXU_DP(-10), HXU_DP(-10), HXU_DP(10), HXU_DP(10));
     hxu_invalidate(track);
@@ -287,6 +322,8 @@ static int on_root(hxu_surface *s, hxu_event *e) {
     if (e->type == EV_CLICK && e->phase == HXU_PHASE_BUBBLE) {
         int id = *(int *)e->data;
         clicks_seen++;
+        if (id >= 10) pluck(id - 10);
+        else hxu_audio_play(ui, snd_tick);
         switch (id) {
         case 1: toggle(panel, HXU_GRAYED); break;
         case 2: toggle(panel, HXU_CACHE); printf("panel cache %s\n", (hxu_flags(panel) & HXU_CACHE) ? "on" : "off"); break;
@@ -400,6 +437,8 @@ int main(int argc, char **argv) {
                                .background = BG, .flags = HXU_WIN_UNDECORATED });
     if (!ui) { fprintf(stderr, "no display\n"); return 1; }
     EV_CLICK = hxu_event_id(ui, "button.click");
+    /* sound, unless checking itself: a mixer on the system's device, closed by hxu_close */
+    if (argc < 2 && hxu_audio_init(ui, NULL) == 0) make_sounds();
     {   /* any TrueType font; the app owns the bytes */
         static const char *sys[] = {   /* the first that opens */
             "C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf",

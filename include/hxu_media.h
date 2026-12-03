@@ -1,8 +1,8 @@
 /* ============================================================
  *  hxu_media.h -- play audio and video on surfaces, through hxmix.
  *
- *  Optional: compile src/hxu_media.c and hxmix (src/hxmix.c, an out/ file)
- *  to use it. Nothing here decodes anything. A decoder -- yours, or the
+ *  Optional: compile src/hxu_media.c and src/hxu_audio.c with hxmix (see
+ *  hxu_audio.h) to use it. Nothing here decodes anything. A decoder -- yours, or the
  *  FFmpeg adapter in media/ -- turns packets into PCM and RGBA; this file
  *  runs the threads, the queues and the clock:
  *
@@ -74,8 +74,9 @@ typedef struct {
 } hxu_media_decoder;
 
 typedef struct {
-    hxmix   *mix;           /* NULL = silent, video on wall time */
-    hxm_out *out;           /* the device's queue for the clock; NULL = assume none */
+    hxmix   *mix;           /* NULL = the UI's (hxu_audio_init); without one, silent, video on wall time */
+    hxm_out *out;           /* the device's queue for the clock; with mix NULL, the UI's */
+    int      silent;        /* no sound even if there's a mixer */
     uint16_t volume;        /* 0 = HXM_UNITY */
     int8_t   pan;
     uint8_t  echo, reverb;  /* sends, 0..15 */

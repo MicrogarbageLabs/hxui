@@ -157,6 +157,8 @@ struct hxu {
     hxu_rec        *rec;
     hxu_surface    *graveyard;     /* freed at the end of the frame */
     void           *text;          /* the glyph cache, hxu_text.c */
+    void           *audio;         /* hxu_audio.c's, closed with the UI */
+    void          (*audio_close)(hxu *ui);
 };
 
 /* core.c, for the recorder */

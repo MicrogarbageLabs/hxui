@@ -36,7 +36,7 @@ WIN    := src/plat_win32.c src/gfx_gles2.c
 WIN_CC ?= x86_64-w64-mingw32-gcc
 SAN    := -O1 -g -fsanitize=address,undefined
 HXMIX  ?= ../hxmix
-MIX    := -I$(HXMIX)/include $(HXMIX)/src/hxmix.c
+MIX    := -I$(HXMIX)/include $(HXMIX)/src/hxmix.c $(HXMIX)/src/hxm_wav.c src/hxu_audio.c
 
 all: test demo
 
@@ -55,10 +55,14 @@ $(B)/gl: tests/gl.c $(CORE) $(X11) src/*.h include/hxui.h | $(B)
 $(B)/media: tests/media.c src/hxu_media.c include/hxu_media.h $(CORE) src/plat_null.c | $(B)
 	$(CC) $(WARN) $(SAN) $(INC) tests/media.c src/hxu_media.c $(CORE) src/plat_null.c $(MIX) $(HXMIX)/out/hxm_out_null.c -lpthread -lm -o $@
 
-test: $(B)/core $(B)/text $(B)/gl $(B)/media
+$(B)/audio: tests/audio.c src/hxu_audio.c include/hxu_audio.h src/hxu_media.c $(CORE) src/plat_null.c | $(B)
+	$(CC) $(WARN) $(SAN) $(INC) tests/audio.c src/hxu_media.c $(CORE) src/plat_null.c $(MIX) $(HXMIX)/out/hxm_out_null.c -lpthread -lm -o $@
+
+test: $(B)/core $(B)/text $(B)/gl $(B)/media $(B)/audio
 	$(B)/core
 	$(B)/text
 	$(B)/media
+	$(B)/audio
 	ASAN_OPTIONS=detect_leaks=0 $(B)/gl      # the GL driver's own allocations aren't ours
 
 # setarch -R: newer kernels randomise mmap more than TSan accepts
@@ -67,9 +71,11 @@ tsan: | $(B)
 	setarch -R $(B)/core_tsan
 	$(CC) $(WARN) -O1 -g -fsanitize=thread $(INC) tests/media.c src/hxu_media.c $(CORE) src/plat_null.c $(MIX) $(HXMIX)/out/hxm_out_null.c -lpthread -lm -o $(B)/media_tsan
 	setarch -R $(B)/media_tsan
+	$(CC) $(WARN) -O1 -g -fsanitize=thread $(INC) tests/audio.c src/hxu_media.c $(CORE) src/plat_null.c $(MIX) $(HXMIX)/out/hxm_out_null.c -lpthread -lm -o $(B)/audio_tsan
+	setarch -R $(B)/audio_tsan
 
 demo: | $(B)
-	$(CC) $(WARN) $(CFLAGS) $(INC) examples/demo.c $(CORE) $(X11) -ldl -lpthread -lm -o $(B)/demo
+	$(CC) $(WARN) $(CFLAGS) $(INC) examples/demo.c $(CORE) $(X11) $(MIX) $(HXMIX)/out/hxm_out_alsa.c -ldl -lpthread -lm -o $(B)/demo
 	$(B)/demo --selftest
 
 shaped: | $(B)
@@ -80,7 +86,7 @@ test-transparent: | $(B)
 	ASAN_OPTIONS=detect_leaks=0 $(B)/transparent
 
 kms: | $(B)
-	$(CC) $(WARN) $(CFLAGS) $(INC) examples/demo.c $(CORE) $(KMS) -ldl -lpthread -lm -o $(B)/demo_kms
+	$(CC) $(WARN) $(CFLAGS) $(INC) examples/demo.c $(CORE) $(KMS) $(MIX) $(HXMIX)/out/hxm_out_alsa.c -ldl -lpthread -lm -o $(B)/demo_kms
 
 test-kms: | $(B)
 	$(CC) $(WARN) $(SAN) $(INC) tests/gl.c $(CORE) $(KMS) -ldl -lpthread -lm -o $(B)/gl_kms
@@ -107,7 +113,7 @@ FFMPEG_WIN ?= ../ffmpeg-win64
 FFLIBS_WIN := $(foreach l,avformat avcodec swresample swscale avutil,$(FFMPEG_WIN)/lib/lib$(l).dll.a)
 player-win: | $(B)
 	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) -Imedia -I$(HXMIX)/include -I$(FFMPEG_WIN)/include examples/player.c media/hxu_ffmpeg.c \
-		src/hxu_media.c $(CORE) $(WIN) $(HXMIX)/src/hxmix.c $(HXMIX)/out/hxm_out_wasapi.c -static $(FFLIBS_WIN) \
+		src/hxu_media.c $(CORE) $(WIN) $(HXMIX)/src/hxmix.c $(HXMIX)/src/hxm_wav.c src/hxu_audio.c $(HXMIX)/out/hxm_out_wasapi.c -static $(FFLIBS_WIN) \
 		-lole32 -lgdi32 -luser32 -lpthread -lm -o $(B)/player.exe
 	rm -rf $(B)/player-win && mkdir -p $(B)/player-win
 	cp $(B)/player.exe $(B)/player-win/
@@ -115,7 +121,7 @@ player-win: | $(B)
 	@du -sh $(B)/player-win
 
 win: | $(B)
-	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) examples/demo.c $(CORE) $(WIN) -static -lgdi32 -luser32 -o $(B)/demo.exe
+	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) examples/demo.c $(CORE) $(WIN) $(MIX) $(HXMIX)/out/hxm_out_wasapi.c -static -lole32 -lgdi32 -luser32 -lm -o $(B)/demo.exe
 	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) tests/gl.c $(CORE) $(WIN) -static -lgdi32 -luser32 -o $(B)/gl.exe
 	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) examples/shaped.c $(CORE) $(WIN) -static -lgdi32 -luser32 -lm -o $(B)/shaped.exe
 	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) tests/transparent.c $(CORE) $(WIN) -static -lgdi32 -luser32 -o $(B)/transparent.exe

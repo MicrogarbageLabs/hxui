@@ -10,6 +10,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "hxu_media.h"
+#include "hxu_audio.h"
 
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -556,6 +557,8 @@ hxu_media *hxu_media_open(hxu *ui, const hxu_media_decoder *dec, const hxu_media
     m->ui = ui;
     m->dec = *dec;
     if (d) m->d = *d;
+    if (!m->d.mix) { m->d.mix = hxu_audio_mixer(ui); m->d.out = hxu_audio_out(ui); }   /* the UI's sound */
+    if (m->d.silent) m->d.mix = NULL;
     m->lane = -1;
     mx_init(&m->mx);
     cv_init(&m->cv);
