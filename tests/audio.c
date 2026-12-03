@@ -74,6 +74,24 @@ int main(void) {
     nap(500);
     CHECK(hxm_active_voices(m) == 0, "and it ends after its half second (%u)", hxm_active_voices(m));
 
+    /* packed: the WAV's bytes can go at once; it plays from the UI's own, smaller copy */
+    {
+        size_t n = make_wav(24000);
+        uint8_t *copy = malloc(n);
+        memcpy(copy, wav, n);
+        int ps = hxu_audio_wav_packed(ui, copy, n, 0);
+        memset(copy, 0x55, n);                      /* scribble over the original, then let it go */
+        free(copy);
+        CHECK(ps >= 0, "packed into sound %d", ps);
+        f0 = hxm_frames(m);
+        CHECK(hxu_audio_play(ui, ps) != 0, "the packed one plays");
+        nap(100);
+        CHECK(hxm_active_voices(m) == 1, "a voice is on it (%u)", hxm_active_voices(m));
+        nap(500);
+        CHECK(hxm_active_voices(m) == 0, "and it ends on time (%u)", hxm_active_voices(m));
+        CHECK(hxu_audio_wav_packed(ui, wav, make_wav(4800), 1) >= 0, "best effort packs too");
+    }
+
     /* a player takes the UI's mixer by default */
     hxu_media_decoder d = dec();
     hxu_media *p = hxu_media_open(ui, &d, NULL);

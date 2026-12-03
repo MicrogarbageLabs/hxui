@@ -145,11 +145,13 @@ int caret = hxu_text_index(f, HXU_DP(15), "Héllo", -1, click_x);     /* nearest
 ```c
 hxu_audio_init(ui, NULL);                          /* or a hxu_audio_desc: voices, lanes, echo, reverb */
 int boom = hxu_audio_wav(ui, boom_wav, boom_size); /* 8/16-bit PCM or IMA ADPCM, loops from the smpl chunk */
+int zap = hxu_audio_wav_packed(ui, zap_wav, zap_size, 0);   /* kept as IMA ADPCM: a quarter the memory */
 hxu_audio_play(ui, boom);
 hxm_master(hxu_audio_mixer(ui), HXM_UNITY / 2);    /* everything else is hxmix's own API */
 ```
 
 - **Build:** add `src/hxu_audio.c`, hxmix's `src/hxmix.c` and `src/hxm_wav.c`, one hxmix output (`out/hxm_out_alsa.c`, `out/hxm_out_wasapi.c` with `-lole32`, or `out/hxm_out_null.c`), and hxmix's `include/`.
+- **Effects in memory:** `hxu_audio_wav_packed` keeps a sound as IMA ADPCM in memory the UI owns, packing PCM as it loads (stereo mixed to mono), so the WAV's bytes can be freed at once. The encoder runs hxmix's own decoder as it goes, so the mixer plays exactly what it chose. Effort 0 is fast enough to pack at load time on a small board; 1 searches harder, for tools. hxmix's `imapack` packs WAVs ahead of time.
 - **No device** (none, or none free): `hxu_audio_init` returns -1 and the UI runs silent; players then follow wall time.
 - **Bare metal:** render the mixer from the sound device's own callback, and hand it to the UI with `hxu_audio_attach`.
 - **The demo** ticks on its buttons, plucks a scale on its tiles (pitch and pan per tile, a touch of reverb), and its slider is the master volume.
@@ -259,7 +261,7 @@ make demo    # builds the demo and runs its replay self-test
 | `tests/text.c` | 20 checks | measuring and linear scaling, carets through multi-byte UTF-8, bad bytes, a quad per visible glyph, cache hits, a 64-px atlas overflowing, fallback fonts and loops |
 | `tests/gl.c` | 35 checks | real GPU output, read back: fill colors and exact edges, rounded corners and their anti-aliasing, strokes, clipping, gray, alpha, images and partial updates, YUV (BT.601 red, green, blue and white; BT.709 full range; grayed), text stems and their anti-aliased edges, grayed text, cached = uncached pixel for pixel, 192 dpi |
 | `tests/media.c` | 54 checks | hxu_media with a made-up decoder on hxmix's timer output: pictures never early and at most a frame late, the clock never backwards, four players at once (one without a lane), video alone, sound alone, closing mid-play, a decoder error; pausing (the clock holds, resumes where it stopped), seeking forward, after the end and while paused, 25 seeks in a burst, seeking video alone, with a decoder slow after seeks to check the sound waits for the picture; clean under TSan |
-| `tests/audio.c` | 15 checks | hxu_audio on hxmix's timer output: init and a second init refused, a WAV that plays and ends, a broken one refused, a player taking the UI's mixer by default (and a silent one on wall time), close and init again, `hxu_close` stopping it mid-play; no leaks, and clean under TSan |
+| `tests/audio.c` | 20 checks | hxu_audio on hxmix's timer output: init and a second init refused, a WAV that plays and ends, a broken one refused, a packed one that plays after its WAV is scribbled over and freed, a player taking the UI's mixer by default (and a silent one on wall time), close and init again, `hxu_close` stopping it mid-play; no leaks, and clean under TSan |
 | `make test-ffmpeg` | 22 checks ×2 + self-tests | a generated clip whose flashes and beeps start together (H.264 with B-frames, AAC): the adapter times each pair within 0.1 ms and gives every frame, as YUV and as RGBA, and again after seeking back; then the player plays it both ways with real sound, pauses, seeks, and shows each picture within a refresh of the sound throughout |
 | `make test-transparent` | 16 checks | a transparent window over a magenta one on this desktop: a screen grab shows magenta through the clear parts, the opaque disc, the half-clear blend and soft edges; the input shape covers the disc and the bar but not the disc's corners or the clear rest, and follows when the disc is hidden. (`transparent.exe` checks clicks with `WindowFromPoint` on Windows; under Wine, which ignores layered alpha there, it skips that) |
 | `make test-kms` | 23 checks | the same GPU checks through the KMS platform's GBM/EGL path, offscreen on the render node |

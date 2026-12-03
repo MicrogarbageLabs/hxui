@@ -8,14 +8,17 @@
 #include "hxm_wav.h"
 
 #include <stdio.h>
+#include <string.h>
 
-typedef struct { hxmix *m; hxm_out *out; int own; } audio;
+typedef struct block { struct block *next; } block;   /* memory the UI owns for packed sounds, data after it */
+typedef struct { hxmix *m; hxm_out *out; int own; block *mem; } audio;
 
 static void close_audio(hxu *ui) {
     audio *a = ui->audio;
     if (!a) return;
     hxm_out_stop(a->out);                       /* the render thread first */
-    if (a->own) hxm_destroy(a->m);
+    if (a->own) hxm_destroy(a->m);                 /* no voice can read the sounds now */
+    while (a->mem) { block *n = a->mem->next; HXU_FREE(a->mem); a->mem = n; }
     HXU_FREE(a);
     ui->audio = NULL;
     ui->audio_close = NULL;
@@ -25,7 +28,7 @@ int hxu_audio_attach(hxu *ui, hxmix *m, hxm_out *out, int own) {
     if (!ui || !m || ui->audio) return -1;
     audio *a = HXU_MALLOC(sizeof *a);
     if (!a) return -1;
-    a->m = m; a->out = out; a->own = own;
+    a->m = m; a->out = out; a->own = own; a->mem = NULL;
     ui->audio = a;
     ui->audio_close = close_audio;
     return 0;
@@ -67,6 +70,32 @@ int hxu_audio_wav(hxu *ui, const void *bytes, size_t size) {
     int e = hxm_wav(bytes, size, &s);
     if (e) { fprintf(stderr, "hxui audio: %s\n", hxm_wav_error(e)); return -1; }
     return hxm_sound_add(m, &s);
+}
+
+int hxu_audio_wav_packed(hxu *ui, const void *bytes, size_t size, int effort) {
+    hxmix *m = hxu_audio_mixer(ui);
+    if (!m) return -1;
+    audio *a = ui->audio;
+    hxm_sound s, p;
+    int e = hxm_wav(bytes, size, &s);
+    if (e) { fprintf(stderr, "hxui audio: %s\n", hxm_wav_error(e)); return -1; }
+    size_t n = s.format == HXM_IMA ? hxm_ima_size(s.frames, s.block_align) : hxm_ima_size(s.frames, 0);
+    block *b = HXU_MALLOC(sizeof *b + n);
+    if (!b) return -1;
+    void *data = b + 1;
+    if (s.format == HXM_IMA) {
+        memcpy(data, s.data, n);
+        p = s;
+        p.data = data;
+    } else if (hxm_ima_pack(&s, 0, effort, data, n, &p)) {
+        HXU_FREE(b);
+        return -1;
+    }
+    int id = hxm_sound_add(m, &p);
+    if (id < 0) { HXU_FREE(b); return -1; }
+    b->next = a->mem;
+    a->mem = b;
+    return id;
 }
 
 hxm_id hxu_audio_play(hxu *ui, int sound) {

@@ -25,6 +25,7 @@
 #define _DEFAULT_SOURCE
 #include "hxui.h"
 #include "hxu_audio.h"
+#include "hxm_wav.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -45,6 +46,7 @@ static int snd_tick = -1, snd_pluck = -1;
 /* the sounds, made here: a short tick, and a plucked tone with an envelope that dies away */
 #define SR 48000
 static int16_t tick_pcm[SR / 50], pluck_pcm[SR * 3 / 4];
+static uint8_t pluck_ima[SR * 3 / 4 / 2 + 512];   /* the pluck kept as IMA ADPCM: a quarter of its 16-bit size */
 static void make_sounds(void) {
     hxmix *m = hxu_audio_mixer(ui);
     if (!m) return;
@@ -57,6 +59,8 @@ static void make_sounds(void) {
     hxm_sound s = { .data = tick_pcm, .frames = SR / 50, .format = HXM_S16, .channels = 1, .rate = SR, .volume = HXM_UNITY };
     snd_tick = hxm_sound_add(m, &s);
     s.data = pluck_pcm; s.frames = SR * 3 / 4; s.reverb = 4;   /* a touch of the room */
+    hxm_sound packed;
+    if (hxm_ima_pack(&s, 0, 0, pluck_ima, sizeof pluck_ima, &packed) == 0) s = packed;   /* effects stay small */
     snd_pluck = hxm_sound_add(m, &s);
     hxm_master(m, (uint16_t)(slider * HXM_UNITY));
 }

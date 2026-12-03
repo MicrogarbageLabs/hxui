@@ -57,6 +57,11 @@ hxm_out *hxu_audio_out(hxu *ui);
 /* A sound from a WAV file's bytes (8/16-bit PCM, IMA ADPCM; they must stay
  * valid while it can play), added to the mixer: its number, or -1. */
 int      hxu_audio_wav(hxu *ui, const void *bytes, size_t size);
+/* The same, kept as IMA ADPCM in memory the UI owns (freed when the audio
+ * closes), so the bytes can go at once: PCM is packed as it loads (stereo
+ * mixed to mono; effort 0 fast, 1 best -- see hxm_ima_pack), IMA is copied.
+ * About a quarter of the memory of 16-bit, for effects. */
+int      hxu_audio_wav_packed(hxu *ui, const void *bytes, size_t size, int effort);
 /* Play a sound as it is; 0 if it couldn't (no sound, no voice). */
 hxm_id   hxu_audio_play(hxu *ui, int sound);
 
