@@ -94,7 +94,7 @@ test-kms: | $(B)
 
 FFMPEG := -lavformat -lavcodec -lswresample -lswscale -lavutil
 player: | $(B)
-	$(CC) $(WARN) $(CFLAGS) $(INC) -Imedia examples/player.c media/hxu_ffmpeg.c src/hxu_media.c $(CORE) $(X11) \
+	$(CC) $(WARN) $(CFLAGS) $(INC) -Imedia examples/player.c media/hxu_ffmpeg.c media/hxc_load.c src/hxu_media.c $(CORE) $(X11) \
 		$(MIX) $(HXMIX)/out/hxm_out_alsa.c $(FFMPEG) -ldl -lpthread -lm -o $(B)/player
 
 $(B)/sync.mp4: | $(B)
@@ -103,21 +103,28 @@ $(B)/sync.mp4: | $(B)
 		-c:v libx264 -bf 3 -pix_fmt yuv420p -c:a aac -b:a 128k -shortest $@
 
 test-ffmpeg: $(B)/sync.mp4 player
-	$(CC) $(WARN) $(SAN) $(INC) -Imedia -I$(HXMIX)/include tests/ffmpeg.c media/hxu_ffmpeg.c $(FFMPEG) -o $(B)/ffmpeg
+	$(CC) $(WARN) $(SAN) $(INC) -Imedia -I$(HXMIX)/include tests/ffmpeg.c media/hxu_ffmpeg.c media/hxc_load.c $(FFMPEG) -ldl -lpthread -o $(B)/ffmpeg
 	$(B)/ffmpeg $(B)/sync.mp4
 	$(B)/ffmpeg $(B)/sync.mp4 rgba
 	$(B)/player --selftest $(B)/sync.mp4
 	$(B)/player --selftest --rgba $(B)/sync.mp4
+	@test -f $(B)/packs/linux-x86_64/packs.txt || { echo "no packs built: make -C packs packs.txt, then the packs runs"; exit 1; }
+	$(B)/ffmpeg $(B)/sync.mp4 $(B)/packs/linux-x86_64
+	$(B)/ffmpeg $(B)/sync.mp4 rgba $(B)/packs/linux-x86_64
+	$(B)/player --selftest --packs $(B)/packs/linux-x86_64 $(B)/sync.mp4
+	$(B)/player --selftest --rgba --packs $(B)/packs/linux-x86_64 $(B)/sync.mp4
 
 FFMPEG_WIN ?= ../ffmpeg-win64
 FFLIBS_WIN := $(foreach l,avformat avcodec swresample swscale avutil,$(FFMPEG_WIN)/lib/lib$(l).dll.a)
 player-win: | $(B)
-	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) -Imedia -I$(HXMIX)/include -I$(FFMPEG_WIN)/include examples/player.c media/hxu_ffmpeg.c \
+	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) -Imedia -I$(HXMIX)/include -I$(FFMPEG_WIN)/include examples/player.c media/hxu_ffmpeg.c media/hxc_load.c \
 		src/hxu_media.c $(CORE) $(WIN) $(HXMIX)/src/hxmix.c $(HXMIX)/src/hxm_wav.c src/hxu_audio.c $(HXMIX)/out/hxm_out_wasapi.c -static $(FFLIBS_WIN) \
 		-lole32 -lgdi32 -luser32 -lpthread -lm -o $(B)/player.exe
 	rm -rf $(B)/player-win && mkdir -p $(B)/player-win
 	cp $(B)/player.exe $(B)/player-win/
 	for d in avformat avcodec swresample swscale avutil; do cp $(FFMPEG_WIN)/bin/$$d-*.dll $(B)/player-win/; done
+	if [ -f $(B)/packs/win64/hxc_basic.dll ]; then mkdir -p $(B)/player-win/packs && cp $(B)/packs/win64/*.dll $(B)/player-win/packs/ && \
+		cp $(B)/packs/linux-x86_64/packs.txt $(B)/player-win/packs/; fi
 	@du -sh $(B)/player-win
 
 win: | $(B)

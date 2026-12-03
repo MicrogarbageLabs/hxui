@@ -7,6 +7,11 @@
  *  Linux, FFmpeg's shared build on Windows). Anything FFmpeg opens works:
  *  files, http(s), rtsp, hls, ...
  *
+ *  With hxu_ffmpeg_opts.packs, FFmpeg only opens and demuxes: decoding is
+ *  done by codec packs (media/hxc_pack.h; compile media/hxc_load.c too),
+ *  loaded from that folder as streams need them. A codec no pack has is
+ *  left out, with the reason on stderr.
+ *
  *      hxu_media_decoder dec;
  *      if (hxu_ffmpeg_open(&dec, "movie.mkv", NULL) == 0)
  *          player = hxu_media_open(ui, &dec, &(hxu_media_desc){ .mix = mix, .out = out });
@@ -27,6 +32,7 @@ typedef struct {
     int no_audio, no_video;      /* leave a stream out */
     int threads;                 /* video decoding threads; 0 = FFmpeg picks */
     int rgba;                    /* pictures as RGBA, converted here, instead of YUV for the shader */
+    const char *packs;           /* decode through the codec packs in this folder; NULL = libavcodec's decoders */
 } hxu_ffmpeg_opts;
 
 /* Open url and fill dec. 0, or -1 with the reason on stderr. */

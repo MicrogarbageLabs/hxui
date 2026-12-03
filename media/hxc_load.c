@@ -97,36 +97,83 @@ const hxc_pack_api *hxc_load(const char *dir, const char *file, char *err, size_
     return api;
 }
 
-/* the pack packs.txt names for codec: its file name into out */
-static int lookup(const char *dir, const char *codec, char *out, size_t on, char *err, size_t es) {
+/* each pack packs.txt names for p->codec, in order, until fn says stop (returns non-zero) */
+static int each(const char *dir, const char *codec, int (*fn)(const char *file, void *ctx), void *ctx,
+                char *err, size_t es) {
     char path[512];
     snprintf(path, sizeof path, "%s/packs.txt", dir && *dir ? dir : ".");
     FILE *f = fopen(path, "r");
-    if (!f) { snprintf(err, es, "%s: can't open", path); return -1; }
+    if (!f) { snprintf(err, es, "%s: can't open", path); return 0; }
     char line[256], c[64], p[128];
-    int found = 0;
-    while (!found && fgets(line, sizeof line, f)) {
+    int found = 0, done = 0;
+    while (!done && fgets(line, sizeof line, f)) {
         char *h = strchr(line, '#');
         if (h) *h = 0;
         if (sscanf(line, "%63s %127s", c, p) == 2 && !strcmp(c, codec)) {
-            snprintf(out, on, "%s", p);
             found = 1;
+            done = fn(p, ctx);
         }
     }
     fclose(f);
     if (!found) snprintf(err, es, "no pack decodes %s", codec);
-    return found ? 0 : -1;
+    return done;
+}
+
+static int has(const hxc_pack_api *api, const char *codec) {
+    for (const char *const *c = api->codecs; *c; c++)
+        if (!strcmp(*c, codec)) return 1;
+    return 0;
+}
+
+/* why each one failed, one after another */
+static void why(char *err, size_t es, const char *file, const char *msg) {
+    size_t n = strlen(err);
+    if (n < es) snprintf(err + n, es - n, "%s%s: %s", n ? "; " : "", file, msg);
+}
+
+typedef struct {
+    const char *dir;
+    const hxc_params *p;
+    const hxc_pack_api *api;
+    hxc_decoder *d;
+    char *err;
+    size_t es;
+} try_ctx;
+
+static int try_find(const char *file, void *ctx) {
+    try_ctx *t = ctx;
+    char e[256];
+    const hxc_pack_api *api = hxc_load(t->dir, file, e, sizeof e);
+    if (!api) { why(t->err, t->es, file, e); return 0; }
+    if (!has(api, t->p->codec)) { why(t->err, t->es, file, "listed, but doesn't have it"); return 0; }
+    t->api = api;
+    return 1;
+}
+
+static int try_open(const char *file, void *ctx) {
+    if (!try_find(file, ctx)) return 0;
+    try_ctx *t = ctx;
+    char e[256];
+    if ((t->d = t->api->open(t->p, e, sizeof e))) return 1;
+    why(t->err, t->es, file, e);
+    t->api = NULL;
+    return 0;
 }
 
 const hxc_pack_api *hxc_find(const char *dir, const char *codec, char *err, size_t es) {
-    char file[128];
-    if (lookup(dir, codec, file, sizeof file, err, es) < 0) return NULL;
-    const hxc_pack_api *api = hxc_load(dir, file, err, es);
-    if (!api) return NULL;
-    for (const char *const *c = api->codecs; *c; c++)
-        if (!strcmp(*c, codec)) return api;
-    snprintf(err, es, "packs.txt says %s has %s, but it doesn't", file, codec);
-    return NULL;
+    hxc_params p = { .codec = codec };
+    try_ctx t = { dir, &p, NULL, NULL, err, es };
+    if (es) err[0] = 0;
+    each(dir, codec, try_find, &t, err, es);
+    return t.api;
+}
+
+hxc_decoder *hxc_open(const char *dir, const hxc_params *p, const hxc_pack_api **api, char *err, size_t es) {
+    try_ctx t = { dir, p, NULL, NULL, err, es };
+    if (es) err[0] = 0;
+    each(dir, p->codec, try_open, &t, err, es);
+    if (api) *api = t.api;
+    return t.d;
 }
 
 void hxc_unload_all(void) {

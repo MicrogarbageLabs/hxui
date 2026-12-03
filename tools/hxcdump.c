@@ -44,7 +44,7 @@ int main(int argc, char **argv) {
     while (av_read_frame(fc, p) >= 0) {
         if (p->stream_index == si) {
             uint32_t sz = (uint32_t)p->size, key = !!(p->flags & AV_PKT_FLAG_KEY);
-            int64_t pts = p->pts == AV_NOPTS_VALUE ? -1 : av_rescale_q(p->pts, st->time_base, (AVRational){ 1, 1000000 });
+            int64_t pts = p->pts == AV_NOPTS_VALUE ? INT64_MIN : av_rescale_q(p->pts, st->time_base, (AVRational){ 1, 1000000 });
             fwrite(&sz, 4, 1, o);
             fwrite(&pts, 8, 1, o);
             fwrite(&key, 4, 1, o);

@@ -4,6 +4,9 @@
 #   make TARGET=linux-armv6   for the Pi Zero (ARM1176, 32-bit)   needs gcc-arm-linux-gnueabihf
 #   make TARGET=linux-aarch64 for the Pi Zero 2 (Cortex-A53)      needs gcc-aarch64-linux-gnu
 #   make TARGET=win64         a .dll                              needs mingw-w64
+#   make PACK=hw              the hardware pack: VAAPI + NVDEC on Linux (needs libva-dev),
+#                             D3D11VA + NVDEC on Windows (TARGET=win64); NVDEC needs nothing
+#                             but NVIDIA's headers (NVHDR) to build
 #   make bench FILE=x.mp4     the pack against the same decoders linked in statically
 #                             without PIC: speed, and that both give the same output
 #
@@ -19,6 +22,11 @@ HXUI    = $(abspath ..)
 
 # ---- what each pack holds, most needed first -------------------------------
 DEC_basic = h264,aac,mp3,flac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s32le,pcm_f32le,pcm_u8,pcm_alaw,pcm_mulaw
+# the hardware pack: FFmpeg's hwaccels sit on its software decoders, which also
+# take over for streams the GPU can't (AV1's decoder is hardware-only)
+DEC_hw    = h264,hevc,vp9,av1
+HWDEC     = h264 hevc vp9 av1
+NVHDR    ?= $(abspath ../../ffmpeg-src/nvhdr)
 
 # ---- targets ---------------------------------------------------------------
 ifeq ($(TARGET),linux-x86_64)
@@ -42,7 +50,11 @@ CROSS   = x86_64-w64-mingw32-
 FFCROSS = --enable-cross-compile --cross-prefix=$(CROSS) --arch=x86_64 --target-os=mingw32
 endif
 CC = $(CROSS)gcc
+DATASECT ?= -fdata-sections
 ifeq ($(TARGET),win64)
+# no -fdata-sections: MinGW's GCC then puts zero-filled tables in .data$name, taking
+# 2.3 MB of the file (FFT tables, film grain), instead of .bss, which costs nothing
+DATASECT =
 LIBEXT  = .dll
 PACKLD  = -static-libgcc
 else
@@ -50,17 +62,32 @@ LIBEXT  = .so
 PACKLD  = -fPIC -Wl,--version-script=pack.map -Wl,-Bsymbolic -Wl,-z,noexecstack
 endif
 
+# per target: which GPU APIs the hw pack uses. These options come after
+# --disable-everything, which would switch the hwaccels off again. Cross builds
+# have no pkg-config of their own: the system's finds NVIDIA's headers (NVHDR).
+HWAPI_linux-x86_64 = vaapi nvdec
+HWAPI_win64        = d3d11va nvdec
+HWAPI = $(HWAPI_$(TARGET))
+ifeq ($(PACK),hw)
+FFHW = $(foreach a,$(HWAPI),--enable-$(a)) $(if $(filter nvdec,$(HWAPI)),--enable-ffnvcodec --enable-cuda) \
+       $(if $(CROSS),--pkg-config=pkg-config) --enable-hwaccel=$(subst $(space),$(comma),$(strip $(foreach a,$(HWAPI),$(foreach d,$(HWDEC),$(d)_$(a)))))
+export PKG_CONFIG_PATH := $(NVHDR)/lib/pkgconfig:$(PKG_CONFIG_PATH)
+endif
+comma := ,
+empty :=
+space := $(empty) $(empty)
+
 FFOPTS = --disable-everything --disable-programs --disable-doc --disable-avdevice --disable-avformat \
          --disable-avfilter --disable-swscale --disable-swresample --disable-network --disable-autodetect \
-         --disable-debug --enable-static --disable-shared --enable-decoder=$(DEC_$(PACK)) $(FFCROSS)
+         --disable-debug --enable-static --disable-shared --enable-decoder=$(DEC_$(PACK)) $(FFCROSS) $(FFHW)
 
 # $(1): pic or nopic
 define ffbuild
 $(WORK)-$(1)/inst/lib/libavcodec.a:
 	mkdir -p $(WORK)-$(1)
 	cd $(WORK)-$(1) && $(FFSRC)/configure --prefix=$(WORK)-$(1)/inst $(FFOPTS) \
-		$(if $(filter pic,$(1)),--enable-pic --extra-cflags="-ffunction-sections -fdata-sections -fvisibility=hidden", \
-		     --disable-pic --extra-cflags="-ffunction-sections -fdata-sections -fno-pic -fno-pie" --extra-ldflags=-no-pie) \
+		$(if $(filter pic,$(1)),--enable-pic --extra-cflags="-ffunction-sections $(DATASECT) -fvisibility=hidden", \
+		     --disable-pic --extra-cflags="-ffunction-sections $(DATASECT) -fno-pic -fno-pie" --extra-ldflags=-no-pie) \
 		> configure.log
 	$(MAKE) -C $(WORK)-$(1) -j$$(nproc) install > $(WORK)-$(1)/make.log
 endef
@@ -94,9 +121,11 @@ $(B)/hxcbench-static: $(HXUI)/tools/hxcbench.c hxc_ffpack.c $(WORK)-nopic/inst/l
 	gcc -O2 -fno-pic -no-pie -DHXC_STATIC -DHXC_PACK_NAME='"$(PACK)"' -I$(HXUI)/media -I$(WORK)-nopic/inst/include \
 		$(HXUI)/tools/hxcbench.c hxc_ffpack.c $(call FFLIBS,$(WORK)-nopic) -Wl,--gc-sections -lm -lpthread -o $@
 
-# packs.txt, the master list, from the packs built for this machine
+# packs.txt, the master list, from the packs built for this machine: the hardware
+# pack first, so its codecs are tried there before falling back to software packs
+ORDER = hw basic
 packs.txt: $(B)/hxcinfo $(PACKLIB)
-	$(B)/hxcinfo $(OUT) $(PACK) > $(OUT)/packs.txt
+	$(B)/hxcinfo $(OUT) $(foreach p,$(ORDER),$(if $(wildcard $(OUT)/hxc_$(p)$(LIBEXT)),$(p))) > $(OUT)/packs.txt
 	@cat $(OUT)/packs.txt
 
 FILE ?=

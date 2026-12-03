@@ -16,6 +16,10 @@
  *    3 broadcast  MPEG-1/2, MPEG-4 part 2, H.263, MP2, AC-3/E-AC-3
  *    4 modern     HEVC, AV1
  *    5 legacy     the rest
+ *  and per platform a hardware pack, hxc_hw: H.264, HEVC, VP9 and AV1 on the
+ *  GPU's decoder (VAAPI or NVDEC on Linux, D3D11VA or NVDEC on Windows),
+ *  pictures copied back to memory; on a stream the GPU can't take, or with
+ *  no GPU decoder at all, the same pack decodes in software (AV1 excepted).
  *
  *  Codecs are named as FFmpeg names them ("h264", "aac", "mp3", ...).
  *
@@ -31,7 +35,8 @@
 extern "C" {
 #endif
 
-#define HXC_ABI 1
+#define HXC_ABI 2
+#define HXC_NOPTS INT64_MIN    /* a time that isn't known */
 
 enum { HXC_VIDEO = 1, HXC_AUDIO = 2 };
 /* colour of a picture: a matrix, | HXC_FULL_RANGE */
@@ -54,7 +59,7 @@ typedef struct {
 typedef struct {
     const void *data;
     size_t      size;
-    int64_t     pts;            /* microseconds; -1 if unknown */
+    int64_t     pts;            /* microseconds (may be negative); HXC_NOPTS if unknown */
     int         keyframe;
     /* audio: samples to drop from the start and the end of what this packet
      * decodes to -- the encoder's priming and padding, which the container
@@ -64,7 +69,7 @@ typedef struct {
 } hxc_packet;
 
 typedef struct {
-    int64_t pts;                /* microseconds, from the packet's; -1 if unknown */
+    int64_t pts;                /* microseconds, from the packet's; HXC_NOPTS if unknown */
     /* video: 8-bit I420 */
     int            width, height, color;
     const uint8_t *planes[3];
@@ -90,20 +95,29 @@ typedef struct {
     int  (*receive)(hxc_decoder *d, hxc_frame *f);
     void (*flush)(hxc_decoder *d);  /* forget what is held back, e.g. after a seek */
     void (*close)(hxc_decoder *d);
+    /* what it decodes with: "software", or the hardware's API ("vaapi",
+     * "cuda", "d3d11va"); settled once the first picture is out */
+    const char *(*backend)(hxc_decoder *d);
 } hxc_pack_api;
 
 typedef const hxc_pack_api *(*hxc_pack_fn)(void);
 #define HXC_PACK_SYMBOL "hxc_pack"
 
 /* ---- loading them (media/hxc_load.c) --------------------------------------
- * dir holds the packs and packs.txt, the master list: one line a codec,
- * "h264 hxc_basic", '#' for comments. The library file is the name plus
- * .so or .dll. A pack loads once and stays until hxc_unload_all; several
- * decoders can come from it at once.
+ * dir holds the packs and packs.txt, the master list: one line a codec
+ * and pack, "h264 hxc_basic", '#' for comments. A codec may have several
+ * lines: they are tried in order, so the hardware pack goes first and a
+ * software one after it, for when the hardware's pack won't load (no
+ * libva, say) or won't open. The library file is the name plus .so or
+ * .dll. A pack loads once and stays until hxc_unload_all; several decoders
+ * can come from it at once.
  *
- *      const hxc_pack_api *p = hxc_find("packs", "h264", err, sizeof err);
- *      hxc_decoder *d = p ? p->open(&params, err, sizeof err) : NULL;
+ *      const hxc_pack_api *api;
+ *      hxc_decoder *d = hxc_open("packs", &params, &api, err, sizeof err);
+ *      ... api->send(d, ...) ... api->close(d);
  */
+hxc_decoder *hxc_open(const char *dir, const hxc_params *p, const hxc_pack_api **api, char *err, size_t err_size);
+/* the first pack listed for codec that loads */
 const hxc_pack_api *hxc_find(const char *dir, const char *codec, char *err, size_t err_size);
 /* a pack by its file name (no extension), not through the list */
 const hxc_pack_api *hxc_load(const char *dir, const char *file, char *err, size_t err_size);

@@ -12,6 +12,18 @@ make bench FILE=clip.mp4    the pack against the same decoders linked in statica
 
 The FFmpeg source is expected at `../../ffmpeg-src/ffmpeg-8.1`; set `FFSRC` to use another location. `packs.txt` is the master list mapping each codec to its pack. It is generated from what the packs themselves report, so the list can't disagree with the packs.
 
+## Using them
+
+The FFmpeg adapter takes a packs folder: `hxu_ffmpeg_opts.packs = "packs"`. FFmpeg then only opens and demuxes, and each stream is decoded by the pack `packs.txt` names for its codec. A codec with no pack is left out, and the reason goes to stderr. The player does the same with `--packs DIR`:
+
+```
+make -C packs packs.txt && make player
+build/player --packs build/packs/linux-x86_64 movie.mp4
+make player-win            # copies build/packs/win64/*.dll and packs.txt into build/player-win/packs
+```
+
+`make test-ffmpeg` runs the adapter test and the player's self-test (A/V sync, pause, seek) both with FFmpeg's decoders and with the packs. All pass on Linux and, through Wine, on Windows. For now the player still links FFmpeg's full libavcodec, because libavformat depends on it. A trimmed core build (demuxers, parsers and swscale, no decoders) is the next step for size.
+
 ## The packs, most needed first
 
 | Pack | Codecs | Covers |
@@ -22,7 +34,7 @@ The FFmpeg source is expected at `../../ffmpeg-src/ffmpeg-8.1`; set `FFSRC` to u
 | 4 modern | HEVC, AV1 | Newer files. Too heavy for the Zero to decode in software |
 | 5 legacy | the rest | |
 
-Only pack 1 is built so far. Codecs that share code inside FFmpeg go in the same pack, so the shared code isn't duplicated. For example, MPEG-1/2, MPEG-4 part 2 and H.263 all use the mpegvideo code.
+Each platform also gets a hardware pack, `hxc_hw`; see below. Only pack 1 and the hw pack are built so far. Codecs that share code inside FFmpeg go in the same pack, so the shared code isn't duplicated. For example, MPEG-1/2, MPEG-4 part 2 and H.263 all use the mpegvideo code.
 
 ## Pack 1, measured (FFmpeg 8.1)
 
@@ -31,6 +43,9 @@ Stripped size, including the pack's own copy of libavutil:
 | Target | Size |
 |---|---|
 | x86-64 | 2.85 MB |
+| Windows x64 (.dll) | 3.05 MB |
+
+The hw pack is 5.8 MB on Linux and 6.0 MB on Windows. It holds HEVC, VP9 and AV1 as well as H.264, plus the hwaccels.
 | Pi Zero 2 (aarch64) | 2.36 MB |
 | Pi Zero (ARMv6) | 2.08 MB |
 
@@ -50,6 +65,46 @@ Correctness:
 - **MP3:** bit-exact across architectures.
 - **AAC:** decoded in floating point, so the last bit can differ by architecture; within one level of FFmpeg's int16 output.
 - **Priming:** audio starts and ends exactly where FFmpeg's does, with encoder priming trimmed (`hxc_packet.skip_start`).
+
+## The hardware pack (`make PACK=hw`)
+
+H.264, HEVC, VP9 and AV1 decoded on the GPU:
+
+| Platform | APIs | Needs |
+|---|---|---|
+| Linux | VAAPI (Intel, AMD), then NVDEC | `libva-dev` to build; `libva`, `libva-drm` and a VA driver to run |
+| Windows | D3D11VA (any vendor), then NVDEC | nothing beyond Windows itself |
+
+NVDEC builds from NVIDIA's header-only `nv-codec-headers` (`NVHDR`, default `../../ffmpeg-src/nvhdr`) and loads NVIDIA's driver libraries at run time.
+
+**How it decides.** Each video decoder opens the first GPU decoder that works. Pictures are copied back from the GPU (NV12, or P010 for 10-bit) and converted to I420. FFmpeg's hwaccels are built on its software decoders, so the same pack decodes in software in two cases: when no GPU decoder opens, and when the GPU turns a stream down (a profile it lacks). AV1 is the exception, because FFmpeg's own AV1 decoder is hardware-only. With no GPU AV1, the pack refuses to open it, so the next pack listed for `av1` gets a turn; a software AV1 pack (dav1d) doesn't exist yet. In `packs.txt` the hw pack comes first, and pack 1 follows as the fallback for H.264 if the hw pack won't load at all (no libva, for instance).
+
+**Settings.**
+- `HXC_HW=0` keeps the pack to software.
+- `HXC_VERBOSE=1` lets FFmpeg report what it's doing.
+- `HXU_VERBOSE=1` makes the player print which pack and backend each stream uses.
+
+**Results on a Ryzen 3 2200G (Vega 8, Mesa radeonsi), 1080p, one thread:**
+
+| Stream | GPU (VAAPI) | Software (same pack) |
+|---|---|---|
+| H.264 35 Mbit/s | 230 fps, 2.7 ms CPU a frame | 51 fps, 20 ms CPU a frame |
+| HEVC 8-bit | 151 fps, 4.2 ms | 146 fps, 6.8 ms |
+| HEVC 10-bit | 87 fps | 74 fps |
+| VP9 | 128 fps, 3.4 ms | 140 fps, 7.1 ms |
+
+- **Output is bit-identical** to the software decoders for all four streams, 10-bit HEVC included.
+- **What hardware decoding buys is CPU time, not speed.** At 30 fps, the 35 Mbit/s H.264 clip takes about 8% of one core on the GPU against 60% in software.
+- **The pack maps the GPU's image and converts straight from it.** `av_hwframe_transfer_data` first copies the whole frame once more, and switching away from it halved the CPU cost.
+- **On Windows under Wine** there's no D3D11 video decoder, so the pack runs in software, and the player's self-tests pass that way. D3D11VA and NVDEC still need checking on real hardware.
+
+**Next steps:**
+- **Zero-copy:** hand the GPU's picture to hxui as a texture through EGL dmabuf import on Linux, Mali and the Pi, and D3D11 interop on Windows, instead of copying it back.
+- **Pi and Rockchip:** a V4L2 pack (`h264_v4l2m2m`) for Raspberry Pi OS, and rkmpp for Rockchip.
+
+## Toolchain note: Windows
+
+The Windows build leaves out `-fdata-sections`. With it, MinGW's GCC puts FFmpeg's zero-filled tables (FFT tables and a film-grain table) in `.data$name` sections instead of `.bss`, which makes the DLL 2.3 MB larger.
 
 ## Toolchain note: Pi Zero (ARMv6)
 

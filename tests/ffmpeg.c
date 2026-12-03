@@ -2,7 +2,8 @@
  * white flashes and 1 kHz beeps start together, and check the adapter
  * gives each flash and its beep the same time.
  *
- *   ffmpeg sync.mp4 [rgba]     YUV pictures, or RGBA (make test-ffmpeg makes the clip)
+ *   ffmpeg sync.mp4 [rgba] [packs-dir]   YUV pictures, or RGBA; decoded by FFmpeg, or by the codec
+ *                                        packs in packs-dir (make test-ffmpeg makes the clip)
  */
 #include "hxu_ffmpeg.h"
 
@@ -54,7 +55,8 @@ int main(int argc, char **argv) {
     if (argc < 2) { printf("usage: ffmpeg clip\n"); return 2; }
     hxu_media_decoder d;
     int rgba = argc > 2 && !strcmp(argv[2], "rgba");
-    CHECK(hxu_ffmpeg_open(&d, argv[1], &(hxu_ffmpeg_opts){ .rgba = rgba }) == 0, "opens %s", argv[1]);
+    const char *packs = argc > 2 + rgba ? argv[2 + rgba] : NULL;
+    CHECK(hxu_ffmpeg_open(&d, argv[1], &(hxu_ffmpeg_opts){ .rgba = rgba, .packs = packs }) == 0, "opens %s", argv[1]);
     if (fails) return 1;
     rate = d.info.rate;
     ch = d.info.channels;
@@ -101,6 +103,7 @@ int main(int argc, char **argv) {
         if (beeps[i] > 2400000 && llabs(beeps[i] - flashes[j]) < 17000) got++;
     CHECK(got == 2, "after the seek, the beeps at 2.5 and 3.5 s meet their flashes (%d of 2; %d beeps, %d flashes)", got, nb, nf);
     d.close(d.self);
-    printf(fails ? "ffmpeg (%s): %d of %d FAILED\n" : "ffmpeg (%s): %d checks ok\n", rgba ? "rgba" : "yuv", fails ? fails : checks, checks);
+    printf(fails ? "ffmpeg (%s%s): %d of %d FAILED\n" : "ffmpeg (%s%s): %d checks ok\n", rgba ? "rgba" : "yuv",
+           packs ? ", packs" : "", fails ? fails : checks, checks);
     return fails != 0;
 }

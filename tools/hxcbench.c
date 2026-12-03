@@ -69,7 +69,9 @@ int main(int argc, char **argv) {
     const hxc_pack_api *api = hxc_pack();
     const char *how = "static, no PIC";
 #else
-    const hxc_pack_api *api = hxc_find(argv[1], codec, err, sizeof err);
+    const hxc_pack_api *api = NULL;
+    hxc_decoder *probe = hxc_open(argv[1], &par, &api, err, sizeof err);   /* the pack packs.txt picks */
+    if (probe) api->close(probe);
     const char *how = "pack, PIC";
 #endif
     double load_ms = (now(CLOCK_MONOTONIC) - t0) * 1000;
@@ -79,6 +81,7 @@ int main(int argc, char **argv) {
     long frames = 0, samples = 0, errors = 0;
     uint64_t sum = 0xcbf29ce484222325ULL;
     int w = 0, ht = 0;
+    char backend[64] = "";
     FILE *raw = getenv("HXCBENCH_RAW") ? fopen(getenv("HXCBENCH_RAW"), "wb") : NULL;
     for (int run = 0; run <= runs; run++) {
         int check = run == 0;
@@ -87,7 +90,7 @@ int main(int argc, char **argv) {
         double c0 = now(CLOCK_PROCESS_CPUTIME_ID), w0 = now(CLOCK_MONOTONIC);
         hxc_frame fr;
         for (int i = 0; i <= np; i++) {
-            api->send(d, i < np ? &pk[i] : NULL);
+            if (api->send(d, i < np ? &pk[i] : NULL) < 0 && check) errors++;
             int r;
             while ((r = api->receive(d, &fr)) != HXC_AGAIN && r != HXC_END) {
                 if (r != HXC_FRAME) { if (check) errors++; continue; }
@@ -109,16 +112,17 @@ int main(int argc, char **argv) {
             }
         }
         double wall = now(CLOCK_MONOTONIC) - w0, cpu = now(CLOCK_PROCESS_CPUTIME_ID) - c0;
+        if (check) snprintf(backend, sizeof backend, "%s %s", api->name, api->backend(d));
         api->close(d);
         if (check && raw) { fclose(raw); raw = NULL; }
         if (!check && wall < best) { best = wall; best_cpu = cpu; }
     }
     if (h[0] == HXC_VIDEO)
-        printf("%-15s %s %dx%d: %ld frames, %ld errors, best of %d %.3f s = %.1f fps (cpu %.3f s), load %.2f ms, sum %016llx\n",
-               how, codec, w, ht, frames, errors, runs, best, frames / best, best_cpu, load_ms, (unsigned long long)sum);
+        printf("%-15s [%s] %s %dx%d: %ld frames, %ld errors, best of %d %.3f s = %.1f fps (cpu %.3f s), load %.2f ms, sum %016llx\n",
+               how, backend, codec, w, ht, frames, errors, runs, best, frames / best, best_cpu, load_ms, (unsigned long long)sum);
     else
-        printf("%-15s %s %d Hz %d ch: %ld frames, %ld errors, best of %d %.3f s = %.0fx real time (cpu %.3f s), load %.2f ms, sum %016llx\n",
-               how, codec, w, ht, frames, errors, runs, best, w ? samples / (double)w / best : 0, best_cpu, load_ms,
+        printf("%-15s [%s] %s %d Hz %d ch: %ld frames, %ld errors, best of %d %.3f s = %.0fx real time (cpu %.3f s), load %.2f ms, sum %016llx\n",
+               how, backend, codec, w, ht, frames, errors, runs, best, w ? samples / (double)w / best : 0, best_cpu, load_ms,
                (unsigned long long)sum);
     return 0;
 }
