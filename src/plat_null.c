@@ -133,7 +133,7 @@ static uint64_t p_now(void) {
 
 const hxu_plat hxu_platform = {
     "null", p_open, p_close, p_pump, p_wait, p_wake, p_present, NULL, NULL, NULL,
-    p_lock, p_unlock, p_self, p_now
+    p_lock, p_unlock, p_self, p_now, NULL
 };
 
 hxu_null_log *hxu_null_log_of(hxu *ui) { return &ND(ui)->log; }

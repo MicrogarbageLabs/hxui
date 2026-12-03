@@ -43,6 +43,8 @@ typedef struct {
     gframe   frame, stack[16];
     int      depth;
     char     renderer[128];
+    int      offscreen;           /* the "screen" is screen_t, not framebuffer 0 */
+    void    *screen_t;
 } gd;
 
 #define GD(ui) ((gd *)(ui)->gd)
@@ -217,10 +219,20 @@ static void g_scissor(hxu *ui, const int *r) {
     d->gl.Scissor(r[0], y, r[2] < 0 ? 0 : r[2], r[3] < 0 ? 0 : r[3]);
 }
 
+static void *g_target_new(hxu *ui, int w, int h);
+static void g_target_free(hxu *ui, void *p);
+
 static void g_begin(hxu *ui, int w, int h, hxu_color c) {
     gd *d = GD(ui);
     d->depth = 0;
-    d->frame = (gframe){ 0, w, h, 0 };
+    GLuint fbo = 0;
+    if (d->offscreen) {                         /* the frame goes to a texture, for a platform to read back */
+        gtarget *t = d->screen_t;
+        if (t && (t->t.w != w || t->t.h != h)) { g_target_free(ui, t); t = d->screen_t = NULL; }
+        if (!t) t = d->screen_t = g_target_new(ui, w, h);
+        if (t) fbo = t->fbo;
+    }
+    d->frame = (gframe){ fbo, w, h, 0 };       /* drawn the right way up, like a window */
     d->gl.UseProgram(d->prog);
     use_frame(d);
     d->gl.Disable(GL_SCISSOR_TEST);
@@ -529,6 +541,7 @@ int hxu_gles2_init(hxu *ui, void *(*getproc)(const char *)) {
 void hxu_gles2_done(hxu *ui) {
     gd *d = GD(ui);
     if (!d) return;
+    if (d->screen_t) g_target_free(ui, d->screen_t);
     d->gl.DeleteBuffers(1, &d->vbo);
     d->gl.DeleteBuffers(1, &d->ibo);
     d->gl.DeleteTextures(1, &d->white);
@@ -536,5 +549,7 @@ void hxu_gles2_done(hxu *ui) {
     HXU_FREE(d);
     ui->gd = NULL;
 }
+
+void hxu_gles2_offscreen(hxu *ui, int on) { if (GD(ui)) GD(ui)->offscreen = on; }
 
 const char *hxu_gles2_renderer(hxu *ui) { return GD(ui) ? GD(ui)->renderer : ""; }

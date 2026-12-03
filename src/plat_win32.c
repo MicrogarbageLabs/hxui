@@ -13,6 +13,10 @@
  *  - While Windows runs its own move/resize loop the window keeps drawing.
  *  - Text arrives as UTF-16 from WM_CHAR, so any keyboard layout and
  *    input method works.
+ *  - Transparent windows (HXU_WIN_TRANSPARENT) are layered: each frame is
+ *    drawn offscreen, read back into a bitmap and handed to
+ *    UpdateLayeredWindow, so Windows blends it and sends clicks on clear
+ *    pixels to whatever is below. DwmFlush paces them in place of a swap.
  *
  *  Link: user32 and gdi32 (MinGW does by default; MSVC: see the pragmas).
  *
@@ -56,6 +60,8 @@ static struct {
     BOOL  (WINAPI *MakeCurrent)(HDC, HGLRC);
     PROC  (WINAPI *GetProcAddress)(LPCSTR);
     BOOL  (WINAPI *SwapIntervalEXT)(int);
+    HGLRC (WINAPI *GetCurrentContext)(void);
+    HRESULT (WINAPI *DwmFlush)(void);           /* dwmapi.dll; NULL without it */
     /* Windows 10 and later; NULL before */
     BOOL  (WINAPI *SetProcessDpiAwarenessContext)(HANDLE);
     UINT  (WINAPI *GetDpiForWindow)(HWND);
@@ -81,6 +87,11 @@ static int load(void) {
     LOADP(W.DeleteContext, W.gl, "wglDeleteContext");
     LOADP(W.MakeCurrent, W.gl, "wglMakeCurrent");
     LOADP(W.GetProcAddress, W.gl, "wglGetProcAddress");
+    LOADP(W.GetCurrentContext, W.gl, "wglGetCurrentContext");
+    {
+        HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+        if (dwm) LOADP(W.DwmFlush, dwm, "DwmFlush");
+    }
     if (!W.CreateContext || !W.DeleteContext || !W.MakeCurrent || !W.GetProcAddress) {
         fprintf(stderr, "hxui win32: opengl32.dll lacks WGL\n");
         return -1;
@@ -114,6 +125,11 @@ typedef struct {
     int      down;            /* buttons held, a bit each */
     int      wheel_x, wheel_y;/* partial wheel steps, 1/120 */
     WCHAR    high;            /* a surrogate waiting for its pair */
+    /* transparent (layered) windows: the frame, read back into a bitmap */
+    HDC      mem;
+    HBITMAP  dib, old;
+    uint32_t *bits;           /* 0xAARRGGBB premultiplied, top row first: what UpdateLayeredWindow takes */
+    int      dib_w, dib_h;
 } wd;
 
 #define WD(ui) ((wd *)(ui)->pd)
@@ -128,6 +144,7 @@ static UINT dpi_of(HWND h) {
 
 static DWORD style_of(uint32_t flags) {
     if (flags & HXU_WIN_FULLSCREEN) return WS_POPUP;
+    if (flags & HXU_WIN_TRANSPARENT) return WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU;   /* the taskbar can minimise it */
     DWORD s = WS_OVERLAPPEDWINDOW;
     if (flags & HXU_WIN_FIXED_SIZE) s &= ~(DWORD)(WS_THICKFRAME | WS_MAXIMIZEBOX);
     return s;
@@ -385,7 +402,9 @@ static int p_open(hxu *ui, const hxu_desc *d) {
     }
     WCHAR *title = wide(d->title ? d->title : "hxui");
     /* hidden first: its DPI decides its size */
-    x->hwnd = CreateWindowExW(0, L"hxui", title ? title : L"hxui", style_of(x->flags), CW_USEDEFAULT, CW_USEDEFAULT,
+    if (x->flags & HXU_WIN_TRANSPARENT) x->flags |= HXU_WIN_UNDECORATED;
+    DWORD ex = (x->flags & HXU_WIN_TRANSPARENT) ? WS_EX_LAYERED | WS_EX_APPWINDOW : 0;
+    x->hwnd = CreateWindowExW(ex, L"hxui", title ? title : L"hxui", style_of(x->flags), CW_USEDEFAULT, CW_USEDEFAULT,
                               320, 240, NULL, NULL, inst, ui);
     free(title);
     if (!x->hwnd) { fprintf(stderr, "hxui win32: CreateWindowEx failed (%lu)\n", (unsigned long)GetLastError()); return -1; }
@@ -423,16 +442,22 @@ static int p_open(hxu *ui, const hxu_desc *d) {
         return -1;
     }
     ui->gfx = &hxu_gles2;
+    if (x->flags & HXU_WIN_TRANSPARENT) hxu_gles2_offscreen(ui, 1);   /* read back each frame, not swapped */
     ShowWindow(x->hwnd, SW_SHOW);
     SetForegroundWindow(x->hwnd);
     if (getenv("HXU_VERBOSE")) fprintf(stderr, "hxui win32: %s, %.0f dpi\n", hxu_gles2_renderer(ui), ui->dpi);
     return 0;
 }
 
+static void current(wd *x);
+
 static void p_close(hxu *ui) {
     wd *x = WD(ui);
     if (!x) return;
+    current(x);
     if (ui->gd) hxu_gles2_done(ui);
+    if (x->dib) { SelectObject(x->mem, x->old); DeleteObject(x->dib); }
+    if (x->mem) DeleteDC(x->mem);
     if (x->glrc) { W.MakeCurrent(NULL, NULL); W.DeleteContext(x->glrc); }
     if (x->hwnd) {
         SetWindowLongPtrW(x->hwnd, GWLP_USERDATA, 0);       /* no more messages to us */
@@ -449,6 +474,7 @@ static void p_close(hxu *ui) {
 static void p_pump(hxu *ui) {
     wd *x = WD(ui);
     MSG m;
+    current(x);
     x->pumping = 1;
     while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
         TranslateMessage(&m);
@@ -479,7 +505,49 @@ static void p_wake(hxu *ui) {
     if (x && x->wake) SetEvent(x->wake);
 }
 
-static void p_present(hxu *ui) { SwapBuffers(WD(ui)->dc); }
+/* a layered window's frame: read straight into a top-down bitmap, then to Windows */
+static void layered(hxu *ui, wd *x) {
+    int w = ui->w_px, h = ui->h_px;
+    if (!x->mem) x->mem = CreateCompatibleDC(NULL);
+    if (!x->dib || x->dib_w != w || x->dib_h != h) {
+        if (x->dib) { SelectObject(x->mem, x->old); DeleteObject(x->dib); x->dib = NULL; }
+        BITMAPINFO bi;
+        memset(&bi, 0, sizeof bi);
+        bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -h;                       /* top row first */
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        void *bits = NULL;
+        x->dib = CreateDIBSection(x->mem, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+        if (!x->dib) return;
+        x->old = SelectObject(x->mem, x->dib);
+        x->bits = bits;
+        x->dib_w = w; x->dib_h = h;
+    }
+    if (ui->gfx->read(ui, x->bits)) return;
+    GdiFlush();
+    POINT src = { 0, 0 };
+    SIZE size = { w, h };
+    BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    UpdateLayeredWindow(x->hwnd, NULL, NULL, &size, x->mem, &src, 0, &bf, ULW_ALPHA);
+    if (W.DwmFlush && SUCCEEDED(W.DwmFlush())) return;    /* paced by the compositor */
+    Sleep(15);
+}
+
+static void p_present(hxu *ui) {
+    wd *x = WD(ui);
+    if (x->flags & HXU_WIN_TRANSPARENT) layered(ui, x);
+    else SwapBuffers(x->dc);
+}
+
+static uintptr_t p_handle(hxu *ui) { return WD(ui) ? (uintptr_t)WD(ui)->hwnd : 0; }
+
+/* several windows in one program: each frame, make this one's context current */
+static void current(wd *x) {
+    if (x->glrc && (!W.GetCurrentContext || W.GetCurrentContext() != x->glrc)) W.MakeCurrent(x->dc, x->glrc);
+}
 
 static void p_title(hxu *ui, const char *t) {
     WCHAR *w = wide(t);
@@ -509,5 +577,5 @@ static uint64_t p_now(void) {
 
 const hxu_plat hxu_platform = {
     "win32", p_open, p_close, p_pump, p_wait, p_wake, p_present, p_title, p_begin_move, p_begin_resize,
-    p_lock, p_unlock, p_self, p_now
+    p_lock, p_unlock, p_self, p_now, p_handle
 };

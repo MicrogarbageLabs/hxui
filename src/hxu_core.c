@@ -866,6 +866,8 @@ int hxu_screenshot(hxu *ui, uint32_t *argb) {
     return ui->gfx->read(ui, argb);
 }
 
+uintptr_t hxu_window_handle(hxu *ui) { return ui && ui->plat->handle ? ui->plat->handle(ui) : 0; }
+
 void hxu_size_px(const hxu *ui, int *w, int *h) { if (w) *w = ui->w_px; if (h) *h = ui->h_px; }
 
 float hxu_dpi(const hxu *ui) { return ui->dpi; }

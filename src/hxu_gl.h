@@ -119,6 +119,9 @@ struct hxu;
 int  hxu_gles2_init(struct hxu *ui, void *(*getproc)(const char *name));
 void hxu_gles2_done(struct hxu *ui);
 const char *hxu_gles2_renderer(struct hxu *ui);
+/* draw frames into a texture instead of the window, for a platform that reads
+   them back (Windows' layered windows); gfx->read then gives the frame */
+void hxu_gles2_offscreen(struct hxu *ui, int on);
 extern const struct hxu_gfx hxu_gles2;
 
 #endif

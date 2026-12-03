@@ -762,5 +762,5 @@ static uintptr_t p_self(void) { return (uintptr_t)pthread_self(); }
 
 const hxu_plat hxu_platform = {
     "kms", p_open, p_close, p_pump, p_wait, p_wake, p_present, NULL, NULL, NULL,
-    p_lock, p_unlock, p_self, now_us
+    p_lock, p_unlock, p_self, now_us, NULL
 };

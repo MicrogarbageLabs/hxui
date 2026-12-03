@@ -195,6 +195,17 @@ make player && ./build/player movie.mp4               # letterboxed; Space, Left
 - From any other thread, `hxu_post(ui, fn, arg)` runs `fn` on the owner thread at the next frame.
 - `hxu_lock`/`hxu_unlock` gives direct access. It waits until the owner is between frames (waiting for vsync or input), and the owner never holds the lock while it waits.
 
+### Transparent and shaped windows
+
+With `HXU_WIN_TRANSPARENT` the desktop shows through wherever the window isn't opaque. The window's shape is simply what you draw, anti-aliased edges and translucency included, and the background colour's alpha counts (leave it 0 for clear). **Clicks go through wherever the window is fully clear**, so a round window is round to the mouse too. Transparent windows have no system frame; move them with `hxu_window_begin_move`.
+
+- **X11:** a 32-bit ARGB window, which the compositor blends. After each frame drawn, its alpha becomes the window's input shape (the X shape extension, from libXext), sent only when it changes. It needs a compositor, which every current Linux desktop has.
+- **Windows:** a layered window. Each frame is drawn offscreen and read straight into a bitmap for `UpdateLayeredWindow`; Windows blends it and lets clicks on clear pixels through. `DwmFlush` paces it.
+- `examples/shaped.c` is a round clock floating on the desktop (`make shaped`; `build/shaped.exe` from `make win`).
+- `make test-transparent` puts one over a magenta window on this desktop and checks both what shows through (a screen grab) and where clicks land (the X server's input shape).
+
+Several windows can run in one program: each makes its GL context current as its frame starts. `hxu_window_handle` gives the native window (an X11 `Window` or an `HWND`).
+
 ### Custom window frames
 
 - `HXU_WIN_UNDECORATED` removes the system frame.
@@ -233,6 +244,7 @@ make demo    # builds the demo and runs its replay self-test
 | `tests/gl.c` | 35 checks | real GPU output, read back: fill colors and exact edges, rounded corners and their anti-aliasing, strokes, clipping, gray, alpha, images and partial updates, YUV (BT.601 red, green, blue and white; BT.709 full range; grayed), text stems and their anti-aliased edges, grayed text, cached = uncached pixel for pixel, 192 dpi |
 | `tests/media.c` | 54 checks | hxu_media with a made-up decoder on hxmix's timer output: pictures never early and at most a frame late, the clock never backwards, four players at once (one without a lane), video alone, sound alone, closing mid-play, a decoder error; pausing (the clock holds, resumes where it stopped), seeking forward, after the end and while paused, 25 seeks in a burst, seeking video alone, with a decoder slow after seeks to check the sound waits for the picture; clean under TSan |
 | `make test-ffmpeg` | 22 checks ×2 + self-tests | a generated clip whose flashes and beeps start together (H.264 with B-frames, AAC): the adapter times each pair within 0.1 ms and gives every frame, as YUV and as RGBA, and again after seeking back; then the player plays it both ways with real sound, pauses, seeks, and shows each picture within a refresh of the sound throughout |
+| `make test-transparent` | 16 checks | a transparent window over a magenta one on this desktop: a screen grab shows magenta through the clear parts, the opaque disc, the half-clear blend and soft edges; the input shape covers the disc and the bar but not the disc's corners or the clear rest, and follows when the disc is hidden. (`transparent.exe` checks clicks with `WindowFromPoint` on Windows; under Wine, which ignores layered alpha there, it skips that) |
 | `make test-kms` | 23 checks | the same GPU checks through the KMS platform's GBM/EGL path, offscreen on the render node |
 | `demo --selftest` | | replays a script through the demo's own buttons, slider and text field and checks the state it leaves |
 
@@ -243,7 +255,6 @@ Milestones 1 to 3 (core, text, KMS) and Windows, tested on X11 (Cinnamon, AMD wi
 **Coming next:**
 - **Touchpads** (relative handling), **input hotplug**, and **keyboard layouts** beyond US (xkbcommon where it's installed).
 - **Circle on bare metal** for the Pi Zero.
-- **Transparent (ARGB) windows.**
 - **An input method** (xkbcommon) for text beyond Latin-1.
 
 CC0.

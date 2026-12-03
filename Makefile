@@ -8,6 +8,9 @@
 #                   media (needs hxmix: HXMIX=../hxmix by default)
 #   make tsan       core under ThreadSanitizer
 #   make demo       examples/demo on X11 + GLES2   (./build/demo)
+#   make shaped     examples/shaped: a round clock in a transparent window (./build/shaped)
+#   make test-transparent  a transparent window on this desktop: what shows through, what
+#                   clicks reach (needs a compositor and the ffmpeg command)
 #   make kms        examples/demo full screen on DRM/KMS (./build/demo_kms, from a console)
 #   make test-kms   the GPU test through the KMS platform, offscreen on the render node
 #   make win        the demo and the GPU test for Windows (MinGW-w64; from Linux it
@@ -69,6 +72,13 @@ demo: | $(B)
 	$(CC) $(WARN) $(CFLAGS) $(INC) examples/demo.c $(CORE) $(X11) -ldl -lpthread -lm -o $(B)/demo
 	$(B)/demo --selftest
 
+shaped: | $(B)
+	$(CC) $(WARN) $(CFLAGS) $(INC) examples/shaped.c $(CORE) $(X11) -ldl -lpthread -lm -o $(B)/shaped
+
+test-transparent: | $(B)
+	$(CC) $(WARN) $(SAN) $(INC) tests/transparent.c $(CORE) $(X11) -ldl -lpthread -lm -o $(B)/transparent
+	ASAN_OPTIONS=detect_leaks=0 $(B)/transparent
+
 kms: | $(B)
 	$(CC) $(WARN) $(CFLAGS) $(INC) examples/demo.c $(CORE) $(KMS) -ldl -lpthread -lm -o $(B)/demo_kms
 
@@ -107,6 +117,8 @@ player-win: | $(B)
 win: | $(B)
 	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) examples/demo.c $(CORE) $(WIN) -static -lgdi32 -luser32 -o $(B)/demo.exe
 	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) tests/gl.c $(CORE) $(WIN) -static -lgdi32 -luser32 -o $(B)/gl.exe
+	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) examples/shaped.c $(CORE) $(WIN) -static -lgdi32 -luser32 -lm -o $(B)/shaped.exe
+	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) tests/transparent.c $(CORE) $(WIN) -static -lgdi32 -luser32 -o $(B)/transparent.exe
 
 test-desktop-gl: $(B)/gl
 	HXU_GL=desktop ASAN_OPTIONS=detect_leaks=0 $(B)/gl
@@ -119,4 +131,4 @@ size: | $(B)
 clean:
 	rm -rf $(B)
 
-.PHONY: player-win test-ffmpeg player all test tsan demo kms test-kms win test-desktop-gl size clean
+.PHONY: shaped test-transparent player-win test-ffmpeg player all test tsan demo kms test-kms win test-desktop-gl size clean

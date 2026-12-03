@@ -6,6 +6,10 @@
  *  GL headers. Custom window frames use the window manager's own move and
  *  resize (_NET_WM_MOVERESIZE), so snapping and the rest still work.
  *
+ *  Transparent windows (HXU_WIN_TRANSPARENT) use a 32-bit ARGB visual, which
+ *  the compositor blends; after each frame the alpha becomes the window's
+ *  input shape (libXext), so clicks on clear pixels go to what's below.
+ *
  *  DPI: HXU_DPI in the environment, else hxu_desc.dpi, else Xft.dpi, else 96.
  *  Text input is XLookupString's (Latin-1); an input method comes later.
  *
@@ -82,6 +86,28 @@ enum { KeyPress = 2, KeyRelease = 3, ButtonPress = 4, ButtonRelease = 5, MotionN
 #define SubstructureNotifyMask   (1L << 19)
 #define SubstructureRedirectMask (1L << 20)
 #define FocusChangeMask     (1L << 21)
+typedef unsigned long Colormap;
+typedef struct {
+    Visual *visual; VisualID visualid; int screen; int depth; int class_;
+    unsigned long red_mask, green_mask, blue_mask; int colormap_size; int bits_per_rgb;
+} XVisualInfo;
+typedef struct {
+    unsigned long background_pixmap, background_pixel, border_pixmap, border_pixel;
+    int bit_gravity, win_gravity, backing_store;
+    unsigned long backing_planes, backing_pixel;
+    Bool save_under; long event_mask, do_not_propagate_mask; Bool override_redirect;
+    Colormap colormap; unsigned long cursor;
+} XSetWindowAttributes;
+typedef struct { short x, y; unsigned short width, height; } XRectangle;
+#define TrueColor    4
+#define InputOutput  1
+#define AllocNone    0
+#define CWBackPixel  (1L << 1)
+#define CWBorderPixel (1L << 3)
+#define CWColormap   (1L << 13)
+#define ShapeSet     0
+#define ShapeInput   2
+#define Unsorted     0
 #define PMinSize (1L << 4)
 #define PMaxSize (1L << 5)
 #define XA_ATOM  4
@@ -95,6 +121,10 @@ enum { KeyPress = 2, KeyRelease = 3, ButtonPress = 4, ButtonRelease = 5, MotionN
     F(Visual *, XDefaultVisual, (Display *, int)) \
     F(VisualID, XVisualIDFromVisual, (Visual *)) \
     F(Window, XCreateSimpleWindow, (Display *, Window, int, int, unsigned, unsigned, unsigned, unsigned long, unsigned long)) \
+    F(Window, XCreateWindow, (Display *, Window, int, int, unsigned, unsigned, unsigned, int, unsigned, Visual *, unsigned long, XSetWindowAttributes *)) \
+    F(int, XMatchVisualInfo, (Display *, int, int, int, XVisualInfo *)) \
+    F(Colormap, XCreateColormap, (Display *, Window, Visual *, int)) \
+    F(int, XFreeColormap, (Display *, Colormap)) \
     F(int, XSelectInput, (Display *, Window, long)) \
     F(int, XMapWindow, (Display *, Window)) \
     F(int, XDestroyWindow, (Display *, Window)) \
@@ -149,7 +179,8 @@ typedef unsigned int EGLBoolean, EGLenum;
     F(EGLBoolean, eglDestroyContext, (EGLDisplay, EGLContext)) \
     F(EGLBoolean, eglTerminate, (EGLDisplay)) \
     F(EGLint, eglGetError, (void)) \
-    F(void *, eglGetProcAddress, (const char *))
+    F(void *, eglGetProcAddress, (const char *)) \
+    F(EGLContext, eglGetCurrentContext, (void))
 
 static struct {
     void *x, *egl, *gles;
@@ -158,6 +189,10 @@ static struct {
     EGL_FUNCS(F)
 #undef F
     EGLDisplay (*eglGetPlatformDisplay)(EGLenum, void *, const intptr_t *);
+    /* libXext's shape extension, for transparent windows' input; optional */
+    void *xext;
+    int (*XShapeQueryExtension)(Display *, int *, int *);
+    void (*XShapeCombineRectangles)(Display *, Window, int, int, int, XRectangle *, int, int, int);
 } L;
 
 static int load(void) {
@@ -178,6 +213,10 @@ static int load(void) {
     EGL_FUNCS(F)
 #undef F
     *(void **)&L.eglGetPlatformDisplay = dlsym(e, "eglGetPlatformDisplay");
+    if ((L.xext = dlopen("libXext.so.6", RTLD_NOW | RTLD_LOCAL))) {
+        *(void **)&L.XShapeQueryExtension = dlsym(L.xext, "XShapeQueryExtension");
+        *(void **)&L.XShapeCombineRectangles = dlsym(L.xext, "XShapeCombineRectangles");
+    }
     L.x = x; L.egl = e; L.gles = g;
     return 0;
 }
@@ -201,6 +240,14 @@ typedef struct {
     int             wake[2];
     pthread_mutex_t mtx;
     int             last_x_root, last_y_root, last_button;
+    /* transparent windows */
+    int             transparent, shape;     /* shape: the input shape follows the alpha */
+    VisualID        vid;                    /* the visual EGL must match */
+    Colormap        cmap;
+    uint32_t       *px;                     /* the frame read back */
+    size_t          npx;
+    XRectangle     *rects, *last;           /* the input shape, and the one last sent */
+    int             nrects, nlast, caprects;
 } xd;
 
 #define XD(ui) ((xd *)(ui)->pd)
@@ -223,13 +270,14 @@ static int egl_up(hxu *ui) {
     const char *api = getenv("HXU_GL");
     desktop_gl = api && !strcmp(api, "desktop");
     L.eglBindAPI(desktop_gl ? EGL_OPENGL_API : EGL_OPENGL_ES_API);
-    const EGLint want[] = { EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+    const EGLint want[] = { EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, x->transparent ? 8 : 0,
+                            EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
                             EGL_RENDERABLE_TYPE, desktop_gl ? EGL_OPENGL_BIT : EGL_OPENGL_ES2_BIT, EGL_NONE };
     EGLConfig cfgs[64], pick = NULL;
     EGLint n = 0;
     if (!L.eglChooseConfig(x->edpy, want, cfgs, 64, &n) || n < 1) { fprintf(stderr, "hxui x11: no EGL config\n"); return -1; }
     /* the one that matches the window's visual */
-    VisualID vid = L.XVisualIDFromVisual(L.XDefaultVisual(x->dpy, L.XDefaultScreen(x->dpy)));
+    VisualID vid = x->vid;
     for (EGLint i = 0; i < n && !pick; i++) {
         EGLint v = 0;
         if (L.eglGetConfigAttrib(x->edpy, cfgs[i], EGL_NATIVE_VISUAL_ID, &v) && (VisualID)v == vid) pick = cfgs[i];
@@ -265,7 +313,28 @@ static int p_open(hxu *ui, const hxu_desc *d) {
     ui->h_px = (int)((float)(d->height ? d->height : HXU_DP(480)) * ppu + 0.5f);
 
     hxu_color bg = d->background;
-    x->win = L.XCreateSimpleWindow(x->dpy, x->root, 0, 0, (unsigned)ui->w_px, (unsigned)ui->h_px, 0, 0, bg & 0xFFFFFF);
+    uint32_t flags = d->flags;
+    x->vid = L.XVisualIDFromVisual(L.XDefaultVisual(x->dpy, scr));
+    if (flags & HXU_WIN_TRANSPARENT) {
+        XVisualInfo vi;
+        if (L.XMatchVisualInfo(x->dpy, scr, 32, TrueColor, &vi)) {     /* ARGB: the compositor blends it */
+            XSetWindowAttributes wa;
+            memset(&wa, 0, sizeof wa);
+            x->cmap = wa.colormap = L.XCreateColormap(x->dpy, x->root, vi.visual, AllocNone);
+            x->win = L.XCreateWindow(x->dpy, x->root, 0, 0, (unsigned)ui->w_px, (unsigned)ui->h_px, 0, 32, InputOutput,
+                                     vi.visual, CWColormap | CWBorderPixel | CWBackPixel, &wa);
+            x->vid = vi.visualid;
+            x->transparent = 1;
+            int ev, er;
+            x->shape = L.XShapeCombineRectangles && L.XShapeQueryExtension && L.XShapeQueryExtension(x->dpy, &ev, &er);
+            if (!x->shape) fprintf(stderr, "hxui x11: no shape extension: clicks won't go through clear pixels\n");
+        } else {
+            fprintf(stderr, "hxui x11: no 32-bit visual: the window won't be transparent\n");
+        }
+        flags |= HXU_WIN_UNDECORATED;
+    }
+    if (!x->win)
+        x->win = L.XCreateSimpleWindow(x->dpy, x->root, 0, 0, (unsigned)ui->w_px, (unsigned)ui->h_px, 0, 0, bg & 0xFFFFFF);
     L.XSelectInput(x->dpy, x->win, KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
                                    PointerMotionMask | ExposureMask | StructureNotifyMask | FocusChangeMask);
     L.XStoreName(x->dpy, x->win, d->title ? d->title : "hxui");
@@ -273,7 +342,7 @@ static int p_open(hxu *ui, const hxu_desc *d) {
     x->wm_protocols = L.XInternAtom(x->dpy, "WM_PROTOCOLS", 0);
     x->net_moveresize = L.XInternAtom(x->dpy, "_NET_WM_MOVERESIZE", 0);
     L.XSetWMProtocols(x->dpy, x->win, &x->wm_delete, 1);
-    if (d->flags & HXU_WIN_UNDECORATED) {
+    if (flags & HXU_WIN_UNDECORATED) {
         long hints[5] = { 2, 0, 0, 0, 0 };          /* MWM_HINTS_DECORATIONS, none */
         Atom a = L.XInternAtom(x->dpy, "_MOTIF_WM_HINTS", 0);
         L.XChangeProperty(x->dpy, x->win, a, a, 32, PropModeReplace, (unsigned char *)hints, 5);
@@ -305,9 +374,15 @@ static int p_open(hxu *ui, const hxu_desc *d) {
     return 0;
 }
 
+/* several windows in one program: each frame, make this one's context the current one */
+static void current(xd *x) {
+    if (x->ectx && L.eglGetCurrentContext() != x->ectx) L.eglMakeCurrent(x->edpy, x->esurf, x->esurf, x->ectx);
+}
+
 static void p_close(hxu *ui) {
     xd *x = XD(ui);
     if (!x) return;
+    current(x);
     if (ui->gd) hxu_gles2_done(ui);
     if (x->edpy) {
         L.eglMakeCurrent(x->edpy, NULL, NULL, NULL);
@@ -317,8 +392,12 @@ static void p_close(hxu *ui) {
     }
     if (x->dpy) {
         if (x->win) L.XDestroyWindow(x->dpy, x->win);
+        if (x->cmap) L.XFreeColormap(x->dpy, x->cmap);
         L.XCloseDisplay(x->dpy);
     }
+    free(x->px);
+    free(x->rects);
+    free(x->last);
     if (x->wake[0] >= 0) { close(x->wake[0]); close(x->wake[1]); }
     pthread_mutex_destroy(&x->mtx);
     free(x);
@@ -377,6 +456,7 @@ static void latin1_to_utf8(const char *in, int n, char *out) {
 static void p_pump(hxu *ui) {
     xd *x = XD(ui);
     char drain[64];
+    current(x);
     while (read(x->wake[0], drain, sizeof drain) > 0) ;
     while (L.XPending(x->dpy)) {
         XEvent e;
@@ -447,10 +527,59 @@ static void p_wake(hxu *ui) {
     if (x && x->wake[1] >= 0 && write(x->wake[1], &c, 1) < 0) { /* full: already awake */ }
 }
 
+static int add_rect(xd *x, int x0, int y, int w) {
+    if (x->nrects == x->caprects) {
+        int cap = x->caprects ? x->caprects * 2 : 256;
+        XRectangle *r = realloc(x->rects, sizeof *r * (size_t)cap);
+        if (!r) return -1;
+        x->rects = r; x->caprects = cap;
+    }
+    x->rects[x->nrects++] = (XRectangle){ (short)x0, (short)y, (unsigned short)w, 1 };
+    return 0;
+}
+
+/* The input shape from the frame's alpha: runs of pixels that aren't clear, row by
+   row, and a row the same as the one above grows the rectangles above instead.
+   Sent only when it changed. */
+static void reshape(hxu *ui, xd *x) {
+    int w = ui->w_px, h = ui->h_px;
+    size_t n = (size_t)w * (size_t)h;
+    if (n > x->npx) { free(x->px); x->px = malloc(n * sizeof *x->px); x->npx = x->px ? n : 0; }
+    if (!x->px || !ui->gfx->read || ui->gfx->read(ui, x->px)) return;
+    x->nrects = 0;
+    int prev = 0, prev_n = 0;                    /* the previous row's rects: from prev, prev_n of them */
+    for (int y = 0; y < h; y++) {
+        const uint32_t *row = x->px + (size_t)y * (size_t)w;
+        int start = x->nrects;
+        for (int i = 0; i < w;) {
+            while (i < w && !(row[i] >> 24)) i++;
+            int a = i;
+            while (i < w && (row[i] >> 24)) i++;
+            if (i > a && add_rect(x, a, y, i - a)) return;
+        }
+        int cnt = x->nrects - start, same = cnt == prev_n && cnt > 0;
+        for (int k = 0; same && k < cnt; k++)
+            same = x->rects[start + k].x == x->rects[prev + k].x && x->rects[start + k].width == x->rects[prev + k].width;
+        if (same) {                              /* grow the band above */
+            for (int k = 0; k < cnt; k++) x->rects[prev + k].height++;
+            x->nrects = start;
+        } else {
+            prev = start; prev_n = cnt;
+        }
+    }
+    if (x->nrects == x->nlast && (!x->nrects || !memcmp(x->rects, x->last, sizeof *x->rects * (size_t)x->nrects))) return;
+    L.XShapeCombineRectangles(x->dpy, x->win, ShapeInput, 0, 0, x->rects, x->nrects, ShapeSet, Unsorted);
+    XRectangle *keep = realloc(x->last, sizeof *keep * (size_t)(x->nrects ? x->nrects : 1));
+    if (keep) { memcpy(keep, x->rects, sizeof *keep * (size_t)x->nrects); x->last = keep; x->nlast = x->nrects; }
+}
+
 static void p_present(hxu *ui) {
     xd *x = XD(ui);
+    if (x->shape) reshape(ui, x);
     L.eglSwapBuffers(x->edpy, x->esurf);
 }
+
+static uintptr_t p_handle(hxu *ui) { return XD(ui) ? (uintptr_t)XD(ui)->win : 0; }
 
 static void p_title(hxu *ui, const char *t) {
     xd *x = XD(ui);
@@ -500,5 +629,5 @@ static uint64_t p_now(void) {
 
 const hxu_plat hxu_platform = {
     "x11", p_open, p_close, p_pump, p_wait, p_wake, p_present, p_title, p_begin_move, p_begin_resize,
-    p_lock, p_unlock, p_self, p_now
+    p_lock, p_unlock, p_self, p_now, p_handle
 };

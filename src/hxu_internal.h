@@ -76,6 +76,7 @@ typedef struct hxu_plat {
     void     (*unlock)(hxu *ui);
     uintptr_t (*self)(void);                        /* the calling thread */
     uint64_t (*now_us)(void);
+    uintptr_t (*handle)(hxu *ui);                   /* the native window (X Window, HWND); may be NULL */
 } hxu_plat;
 
 extern const hxu_plat hxu_platform;   /* the one compiled in */

@@ -211,7 +211,11 @@ const char *hxu_event_name(hxu *ui, hxu_evt type);
 enum {
     HXU_WIN_UNDECORATED = 1,  /* no system frame: draw your own, see hxu_window_begin_move */
     HXU_WIN_FULLSCREEN  = 2,
-    HXU_WIN_FIXED_SIZE  = 4
+    HXU_WIN_FIXED_SIZE  = 4,
+    /* The desktop shows through wherever the window isn't opaque: its shape is what
+     * you draw, edges anti-aliased, and the background colour's alpha counts (0 =
+     * clear). Clicks go through wherever it is fully transparent. No system frame. */
+    HXU_WIN_TRANSPARENT = 8
 };
 
 typedef struct {
@@ -241,7 +245,9 @@ int  hxu_screenshot(hxu *ui, uint32_t *argb);
 void hxu_size_px(const hxu *ui, int *w, int *h);
 
 void hxu_window_title(hxu *ui, const char *title);
-void hxu_window_begin_move(hxu *ui);                /* from a pointer.down on your title bar */
+void hxu_window_begin_move(hxu *ui);
+/* The native window: an X11 Window or a Windows HWND, for things hxui doesn't do. 0 if none. */
+uintptr_t hxu_window_handle(hxu *ui);                /* from a pointer.down on your title bar */
 enum { HXU_EDGE_LEFT = 1, HXU_EDGE_RIGHT = 2, HXU_EDGE_TOP = 4, HXU_EDGE_BOTTOM = 8 };
 void hxu_window_begin_resize(hxu *ui, int edges);
 
