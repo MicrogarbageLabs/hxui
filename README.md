@@ -138,6 +138,41 @@ int caret = hxu_text_index(f, HXU_DP(15), "Héllo", -1, click_x);     /* nearest
 - **Input is UTF-8.** A bad byte draws as a replacement character instead of ending the string.
 - **Kerning** comes from the font's kern table. There's no shaping, so Arabic or Indic scripts won't join correctly.
 
+### Audio and video
+
+Media is split into four layers, each knowing only the one below it:
+
+| Layer | Where | Knows about |
+|---|---|---|
+| **hxmix** | [its own repo](https://github.com/MicrogarbageLabs/hxmix) | mixing and the sound device; `hxm_out_delay` says how much the device hasn't played yet |
+| **hxui** | `src/hxu_core.c` | surfaces; `hxu_image_update` streams pixels into a texture |
+| **hxu_media** | `src/hxu_media.c`, `include/hxu_media.h` | threads, queues and the clock. No codecs |
+| **a decoder** | yours, or `media/hxu_ffmpeg.c` | containers and codecs: packets in, PCM and RGBA out |
+
+A decoder is a small struct of functions: `read` (the next packet), `audio` (decode a packet into int16 PCM), `video` (decode a packet into RGBA), plus freeing and closing. `hxu_media` calls them from three threads at once:
+- **reading** packets into an audio and a video queue (this may block, on a network for example);
+- **audio**, decoding into an hxmix stream lane;
+- **video**, decoding into a few frame slots.
+
+On the UI thread, each frame, `hxu_media_update` shows the picture that's due by **the sound being heard**: the stream position less the device's queue. Without sound it follows wall time.
+
+```c
+hxu_media_decoder dec;
+hxu_ffmpeg_open(&dec, "https://example.com/clip.mp4", NULL);
+hxu_media *m = hxu_media_open(ui, &dec, &(hxu_media_desc){ .mix = mix, .out = out, .pan = -40, .reverb = 6 });
+hxu_media_surface(panel, &(hxu_surface_desc){ .anchor = HXU_STRETCH }, m, HXU_FIT_CONTAIN);
+```
+
+- **Several at once:** each player is its own object with its own lane, volume, pan, echo and reverb, so a game can run a few small video boxes with their own voices. Open as many as the mixer has lanes (`hxm_config.streams`). A player that gets no lane plays its pictures on wall time.
+- **Fitting:** `HXU_FIT_STRETCH`, `HXU_FIT_CONTAIN` (letterboxed) or `HXU_FIT_COVER` (filled and cropped).
+- **The FFmpeg adapter** is the only code that includes FFmpeg's headers or links its libraries (`-lavformat -lavcodec -lswresample -lswscale -lavutil`). It opens files and network URLs (http, hls, rtsp...), gives sound at the source's rate (hxmix resamples) and pictures as RGBA, and lets the decoders hand over the frames they hold back at the end. A hardware decoder or a bare-metal one replaces it without touching anything else.
+- **Pictures are RGBA for now.** A YUV path, uploading the planes and converting in the shader, comes next; it matters on a Pi.
+
+```
+make player && ./build/player movie.mp4               # letterboxed
+./build/player a.mp4 b.webm https://example.com/c.mp4  # a grid, each with its own sound
+```
+
 ### Caching
 
 - `HXU_CACHE` draws a surface and its children into a texture once, then composites that texture until something inside changes.
@@ -191,7 +226,9 @@ make demo    # builds the demo and runs its replay self-test
 |---|---|---|
 | `tests/core.c` | 53 checks | layout and resizing, DPI, dispatch order, custom events, graying, hidden, round hit tests, capture, focus, what gets drawn (gray, alpha, clipping), cache reuse, freeing a surface from its own handler, posts and the lock from 3 threads, record at 96 dpi and replay at 144 dpi, glides |
 | `tests/text.c` | 20 checks | measuring and linear scaling, carets through multi-byte UTF-8, bad bytes, a quad per visible glyph, cache hits, a 64-px atlas overflowing, fallback fonts and loops |
-| `tests/gl.c` | 23 checks | real GPU output, read back: fill colors and exact edges, rounded corners and their anti-aliasing, strokes, clipping, gray, alpha, images, text stems and their anti-aliased edges, grayed text, cached = uncached pixel for pixel, 192 dpi |
+| `tests/gl.c` | 26 checks | real GPU output, read back: fill colors and exact edges, rounded corners and their anti-aliasing, strokes, clipping, gray, alpha, images, text stems and their anti-aliased edges, grayed text, cached = uncached pixel for pixel, 192 dpi |
+| `tests/media.c` | 28 checks | hxu_media with a made-up decoder on hxmix's timer output: pictures never early and at most a frame late, the clock never backwards, four players at once (one without a lane), video alone, sound alone, closing mid-play, a decoder error; clean under TSan |
+| `make test-ffmpeg` | 16 checks + self-test | a generated clip whose flashes and beeps start together (H.264 with B-frames, AAC): the adapter times each pair within 0.1 ms and gives every frame, then the player plays it with real sound and shows each picture within a frame of the sound |
 | `make test-kms` | 23 checks | the same GPU checks through the KMS platform's GBM/EGL path, offscreen on the render node |
 | `demo --selftest` | | replays a script through the demo's own buttons, slider and text field and checks the state it leaves |
 
@@ -204,6 +241,8 @@ Milestones 1 to 3 (core, text, KMS) and Windows, tested on X11 (Cinnamon, AMD wi
 - **Circle on bare metal** for the Pi Zero.
 - **Transparent (ARGB) windows.**
 - **An input method** (xkbcommon) for text beyond Latin-1.
-- **Audio** through [hxmix](https://github.com/MicrogarbageLabs/hxmix) as `audio_init`.
+- **YUV pictures** for video, converted in the shader.
+- **Pause and seek** for hxu_media.
+- **The player on Windows** (FFmpeg's shared build; hxu_media and hxmix's WASAPI output already build there).
 
 CC0.

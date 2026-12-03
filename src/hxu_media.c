@@ -239,7 +239,7 @@ static int64_t clock_locked(hxu_media *m) {
     if (m->lane < 0 || !m->nmark) return m->shown ? m->shown_pts : 0;
     int first = (m->markw + MARKS - m->nmark) % MARKS;
     if (!atomic_load(&m->playing)) return m->mark[first].pts;
-    uint32_t pos = hxm_stream_position(m->d.mix, m->lane);
+    uint32_t raw = hxm_stream_position(m->d.mix, m->lane), pos = raw;
     uint32_t delay = 0;
     if (m->d.out) delay = (uint32_t)((uint64_t)hxm_out_delay(m->d.out) * m->dec.info.rate / hxm_rate(m->d.mix));
     uint32_t since = pos - m->mark[first].at;
@@ -252,8 +252,9 @@ static int64_t clock_locked(hxu_media *m) {
             break;
         }
     }
-    /* the sound has all been heard but pictures remain: carry on in wall time */
-    if (atomic_load(&m->audio_done) && (int32_t)(pos - atomic_load(&m->audio_end)) >= 0) {
+    /* the mixer has used the last of the sound: the position stops, so carry on in
+       wall time from here (the device's queue drains in wall time too) */
+    if (atomic_load(&m->audio_done) && (int32_t)(raw - atomic_load(&m->audio_end)) >= 0) {
         m->wall = 1; m->wall0 = now_us(); m->pts0 = t;
     }
     return t;

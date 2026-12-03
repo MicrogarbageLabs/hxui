@@ -13,6 +13,9 @@
 #   make win        the demo and the GPU test for Windows (MinGW-w64; from Linux it
 #                   cross-compiles, on Windows under MSYS2 use: make win WIN_CC=gcc)
 #   make test-desktop-gl  the GPU test on desktop OpenGL here: the path Windows takes
+#   make player     examples/player: hxu_media + FFmpeg + hxmix on X11 (./build/player file-or-url ...)
+#   make test-ffmpeg  the FFmpeg adapter's timing on a generated flash/beep clip, then the
+#                   player's own self-test on it (needs the ffmpeg command and a display)
 #   make size       code size per file at -Os
 
 CC     ?= cc
@@ -70,6 +73,21 @@ test-kms: | $(B)
 	$(CC) $(WARN) $(SAN) $(INC) tests/gl.c $(CORE) $(KMS) -ldl -lpthread -lm -o $(B)/gl_kms
 	HXU_KMS_OFFSCREEN=1 ASAN_OPTIONS=detect_leaks=0 $(B)/gl_kms
 
+FFMPEG := -lavformat -lavcodec -lswresample -lswscale -lavutil
+player: | $(B)
+	$(CC) $(WARN) $(CFLAGS) $(INC) -Imedia examples/player.c media/hxu_ffmpeg.c src/hxu_media.c $(CORE) $(X11) \
+		$(MIX) $(HXMIX)/out/hxm_out_alsa.c $(FFMPEG) -ldl -lpthread -lm -o $(B)/player
+
+$(B)/sync.mp4: | $(B)
+	ffmpeg -v error -y -f lavfi -i "color=c=black:s=640x360:r=30:d=4,format=yuv420p,geq=lum='if(gte(T\,0.5)*lt(mod(T-0.5\,1)\,0.03)\,235\,16)':cb=128:cr=128" \
+		-f lavfi -i "aevalsrc='if(gte(t,0.5)*lt(mod(t-0.5,1),0.05),0.5*sin(2*PI*1000*t),0)':s=48000:d=4,aformat=channel_layouts=stereo" \
+		-c:v libx264 -bf 3 -pix_fmt yuv420p -c:a aac -b:a 128k -shortest $@
+
+test-ffmpeg: $(B)/sync.mp4 player
+	$(CC) $(WARN) $(SAN) $(INC) -Imedia -I$(HXMIX)/include tests/ffmpeg.c media/hxu_ffmpeg.c $(FFMPEG) -o $(B)/ffmpeg
+	$(B)/ffmpeg $(B)/sync.mp4
+	$(B)/player --selftest $(B)/sync.mp4
+
 win: | $(B)
 	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) examples/demo.c $(CORE) $(WIN) -static -lgdi32 -luser32 -o $(B)/demo.exe
 	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) tests/gl.c $(CORE) $(WIN) -static -lgdi32 -luser32 -o $(B)/gl.exe
@@ -85,4 +103,4 @@ size: | $(B)
 clean:
 	rm -rf $(B)
 
-.PHONY: all test tsan demo kms test-kms win test-desktop-gl size clean
+.PHONY: test-ffmpeg player all test tsan demo kms test-kms win test-desktop-gl size clean

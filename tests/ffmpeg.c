@@ -1,0 +1,83 @@
+/* tests/ffmpeg.c -- the FFmpeg adapter's timestamps: decode a clip whose
+ * white flashes and 1 kHz beeps start together, and check the adapter
+ * gives each flash and its beep the same time.
+ *
+ *   ffmpeg sync.mp4     (make test-ffmpeg makes the clip with ffmpeg)
+ */
+#include "hxu_ffmpeg.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int fails, checks;
+#define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+static int64_t beeps[16], flashes[16];
+static int nb, nf;
+static int64_t apos = -1;          /* the time of the next sample, us */
+static int bright;
+static uint32_t rate;
+static int ch, frames_seen;
+static int64_t last_v = -1;
+static int v_backwards;
+
+static int64_t last_loud = -1000000;
+
+/* a beep starts at a loud sample after at least 200 ms of quiet */
+static void on_pcm(void *ctx, const int16_t *pcm, int n, int64_t pts) {
+    (void)ctx;
+    if (pts >= 0) apos = pts;
+    for (int i = 0; i < n; i++) {
+        int64_t t = apos + (int64_t)i * 1000000 / rate;
+        if (abs(pcm[i * ch]) > 4000) {
+            if (t - last_loud > 200000 && nb < 16) beeps[nb++] = t;
+            last_loud = t;
+        }
+    }
+    apos += (int64_t)n * 1000000 / rate;
+}
+
+static void on_pic(void *ctx, const uint8_t *rgba, int stride, int64_t pts) {
+    hxu_media_info *in = ctx;
+    const uint8_t *mid = rgba + (size_t)(in->height / 2) * (size_t)stride + (size_t)(in->width / 2) * 4;
+    int b = mid[0] > 128;
+    if (b && !bright && nf < 16) flashes[nf++] = pts;
+    bright = b;
+    if (pts < last_v) v_backwards++;
+    last_v = pts;
+    frames_seen++;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) { printf("usage: ffmpeg clip\n"); return 2; }
+    hxu_media_decoder d;
+    CHECK(hxu_ffmpeg_open(&d, argv[1], NULL) == 0, "opens %s", argv[1]);
+    if (fails) return 1;
+    rate = d.info.rate;
+    ch = d.info.channels;
+    CHECK(rate == 48000 && ch == 2 && d.info.width == 640 && d.info.height == 360, "info: %u Hz x %d, %dx%d",
+          rate, ch, d.info.width, d.info.height);
+    CHECK(d.info.duration_us > 3900000 && d.info.duration_us < 4100000, "duration %lld", (long long)d.info.duration_us);
+    void *p;
+    int k, na = 0, nv = 0;
+    while ((k = d.read(d.self, &p)) > 0) {
+        if (k == HXU_MEDIA_AUDIO) { d.audio(d.self, p, on_pcm, NULL); na++; }
+        else { d.video(d.self, p, on_pic, &d.info); nv++; }
+        d.packet_free(d.self, p);
+    }
+    CHECK(k == HXU_MEDIA_END, "ends cleanly (%d)", k);
+    CHECK(frames_seen == 120, "every frame, the held-back ones too: %d of 120", frames_seen);
+    CHECK(v_backwards == 0, "frames come out in time order (%d out)", v_backwards);
+    CHECK(apos > 3950000 && apos < 4100000, "sound runs to %.3f s", apos / 1e6);
+    CHECK(nb == 4 && nf == 4, "4 beeps (%d) and 4 flashes (%d)", nb, nf);
+    for (int i = 0; i < nb && i < nf; i++) {
+        int64_t want = 500000 + (int64_t)i * 1000000;
+        printf("  beep %.4f s, flash %.4f s\n", beeps[i] / 1e6, flashes[i] / 1e6);
+        CHECK(llabs(beeps[i] - want) < 2000, "beep %d at %.4f s, wants %.4f", i, beeps[i] / 1e6, want / 1e6);
+        CHECK(llabs(flashes[i] - want) < 17000, "flash %d at %.4f s, wants %.4f (within half a frame)", i, flashes[i] / 1e6, want / 1e6);
+    }
+    d.close(d.self);
+    printf(fails ? "ffmpeg: %d of %d FAILED\n" : "ffmpeg: %d checks ok\n", fails ? fails : checks, checks);
+    return fails != 0;
+}
