@@ -4,7 +4,8 @@
 # -ldl -lpthread -lm. This builds the tests and the demo.
 #
 #   make            tests, then the demo
-#   make test       core + text (headless, sanitized), gl (needs a display)
+#   make test       core + text (headless, sanitized), gl (needs a display),
+#                   media (needs hxmix: HXMIX=../hxmix by default)
 #   make tsan       core under ThreadSanitizer
 #   make demo       examples/demo on X11 + GLES2   (./build/demo)
 #   make kms        examples/demo full screen on DRM/KMS (./build/demo_kms, from a console)
@@ -25,6 +26,8 @@ KMS    := src/plat_kms.c src/gfx_gles2.c
 WIN    := src/plat_win32.c src/gfx_gles2.c
 WIN_CC ?= x86_64-w64-mingw32-gcc
 SAN    := -O1 -g -fsanitize=address,undefined
+HXMIX  ?= ../hxmix
+MIX    := -I$(HXMIX)/include $(HXMIX)/src/hxmix.c
 
 all: test demo
 
@@ -40,15 +43,21 @@ $(B)/text: tests/text.c $(CORE) src/plat_null.c src/*.h include/hxui.h | $(B)
 $(B)/gl: tests/gl.c $(CORE) $(X11) src/*.h include/hxui.h | $(B)
 	$(CC) $(WARN) $(SAN) $(INC) tests/gl.c $(CORE) $(X11) -ldl -lpthread -lm -o $@
 
-test: $(B)/core $(B)/text $(B)/gl
+$(B)/media: tests/media.c src/hxu_media.c include/hxu_media.h $(CORE) src/plat_null.c | $(B)
+	$(CC) $(WARN) $(SAN) $(INC) tests/media.c src/hxu_media.c $(CORE) src/plat_null.c $(MIX) $(HXMIX)/out/hxm_out_null.c -lpthread -lm -o $@
+
+test: $(B)/core $(B)/text $(B)/gl $(B)/media
 	$(B)/core
 	$(B)/text
+	$(B)/media
 	ASAN_OPTIONS=detect_leaks=0 $(B)/gl      # the GL driver's own allocations aren't ours
 
 # setarch -R: newer kernels randomise mmap more than TSan accepts
 tsan: | $(B)
 	$(CC) $(WARN) -O1 -g -fsanitize=thread $(INC) tests/core.c $(CORE) src/plat_null.c -lpthread -lm -o $(B)/core_tsan
 	setarch -R $(B)/core_tsan
+	$(CC) $(WARN) -O1 -g -fsanitize=thread $(INC) tests/media.c src/hxu_media.c $(CORE) src/plat_null.c $(MIX) $(HXMIX)/out/hxm_out_null.c -lpthread -lm -o $(B)/media_tsan
+	setarch -R $(B)/media_tsan
 
 demo: | $(B)
 	$(CC) $(WARN) $(CFLAGS) $(INC) examples/demo.c $(CORE) $(X11) -ldl -lpthread -lm -o $(B)/demo

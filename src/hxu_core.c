@@ -586,7 +586,11 @@ void hxu_stroke(hxu_canvas *c, hxu_rect r, hxu_unit radius, hxu_unit width, hxu_
 }
 
 void hxu_draw_image(hxu_canvas *c, hxu_image *img, hxu_rect r, hxu_color tint) {
-    if (!img || !img->tex || r.w <= 0 || r.h <= 0) return;
+    if (img) hxu_draw_image_part(c, img, r, 0, 0, img->w, img->h, tint);
+}
+
+void hxu_draw_image_part(hxu_canvas *c, hxu_image *img, hxu_rect r, int sx, int sy, int sw, int sh, hxu_color tint) {
+    if (!img || !img->tex || r.w <= 0 || r.h <= 0 || sw <= 0 || sh <= 0) return;
     hxu_quad q;
     memset(&q, 0, sizeof q);
     q.x0 = c->ox + (float)r.x * c->sc;
@@ -594,7 +598,10 @@ void hxu_draw_image(hxu_canvas *c, hxu_image *img, hxu_rect r, hxu_color tint) {
     q.x1 = q.x0 + (float)r.w * c->sc;
     q.y1 = q.y0 + (float)r.h * c->sc;
     q.img = img->tex;
-    q.u1 = q.v1 = 1;
+    q.u0 = (float)sx / (float)img->w;
+    q.v0 = (float)sy / (float)img->h;
+    q.u1 = (float)(sx + sw) / (float)img->w;
+    q.v1 = (float)(sy + sh) / (float)img->h;
     premult(c, tint ? tint : 0xFFFFFFFFu, &q);
     if (q.a > 0) c->ui->gfx->quad(c->ui, &q);
 }

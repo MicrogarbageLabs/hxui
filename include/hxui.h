@@ -264,6 +264,8 @@ void hxu_feed_dpi(hxu *ui, float dpi);
 void hxu_fill(hxu_canvas *c, hxu_rect r, hxu_unit radius, hxu_color color);
 void hxu_stroke(hxu_canvas *c, hxu_rect r, hxu_unit radius, hxu_unit width, hxu_color color);
 void hxu_draw_image(hxu_canvas *c, hxu_image *img, hxu_rect r, hxu_color tint);
+/* the part sx, sy, sw, sh (image pixels) of img, in r: sprite sheets, cropping */
+void hxu_draw_image_part(hxu_canvas *c, hxu_image *img, hxu_rect r, int sx, int sy, int sw, int sh, hxu_color tint);
 hxu_surface *hxu_canvas_surface(const hxu_canvas *c);
 
 hxu_image *hxu_image_new(hxu *ui, int w, int h, const uint32_t *argb);   /* 0xAARRGGBB rows; NULL = transparent */
