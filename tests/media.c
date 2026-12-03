@@ -38,6 +38,7 @@ typedef struct {
     int na, nv;                    /* packets read so far */
     int fail_at;                   /* read returns an error after this many packets; 0 never */
     int yuv;                       /* pictures as I420 */
+    _Atomic int slow;              /* pictures still to decode slowly (from a keyframe, after a seek) */
 } fake;
 
 static int f_read(void *self, void **out) {
@@ -68,6 +69,7 @@ static int f_audio(void *self, void *packet, hxu_media_pcm_fn emit, void *ctx) {
 
 static int f_video(void *self, void *packet, hxu_media_pic_fn emit, void *ctx) {
     pkt *p = packet;
+    if (((fake *)self)->slow > 0) { ((fake *)self)->slow--; nap(30); }
     fake *f = self;
     uint8_t px[VW * VH * 4 + 8];
     memset(px, p->index & 255, sizeof px);
@@ -78,13 +80,24 @@ static int f_video(void *self, void *packet, hxu_media_pic_fn emit, void *ctx) {
 }
 
 static void f_free(void *self, void *packet) { (void)self; free(packet); }
+
+/* seeking lands on the "keyframe" at or before the target: every half second */
+static int f_seek(void *self, int64_t us) {
+    fake *f = self;
+    int64_t key = us / 500000 * 500000;
+    f->na = (int)(key * RATE / 1000000 / APKT);
+    f->nv = (int)(key * FPS / 1000000);
+    f->slow = 8;                   /* 30 ms each: the sound mustn't run ahead meanwhile */
+    return 0;
+}
+static void f_flush(void *self, int kind) { (void)self; (void)kind; }
 static void f_close(void *self) { free(self); }
 
 static hxu_media_decoder fake_dec(int audio, int video, int ms) {
     fake *f = calloc(1, sizeof *f);
     f->audio = audio; f->video = video; f->ms = ms;
     hxu_media_decoder d = { f, { .rate = audio ? RATE : 0, .channels = (uint8_t)(audio ? 2 : 0), .width = video ? VW : 0, .height = video ? VH : 0, .duration_us = ms * 1000 },
-                            f_read, f_audio, f_video, f_free, NULL, f_close };
+                            f_read, f_audio, f_video, f_free, NULL, f_close, f_seek, f_flush };
     return d;
 }
 
@@ -116,6 +129,132 @@ static void play(hxu_media **ms, int n, run *r, int limit_ms) {
         }
         if (all || now_us() - t0 > (uint64_t)limit_ms * 1000) break;
         nap(4);                                           /* ~250 updates a second */
+    }
+}
+
+/* ---- pause and seek ------------------------------------------------------------------ */
+typedef struct { int pictures; int64_t first_pic, worst_lag, worst_lead, lo, hi; } watch;
+
+/* update for ms, the way a frame loop would; note the first new picture and how well later ones keep time */
+static void pump(hxu_media *m, int ms, watch *w) {
+    memset(w, 0, sizeof *w);
+    w->first_pic = -1; w->lo = INT64_MAX; w->hi = INT64_MIN;
+    uint64_t t0 = now_us();
+    while (now_us() - t0 < (uint64_t)ms * 1000) {
+        if (hxu_media_update(m)) {
+            int64_t c = hxu_media_clock(m), p = hxu_media_picture_time(m);
+            if (w->pictures++ == 0) w->first_pic = p;
+            else {
+                if (c - p > w->worst_lag) w->worst_lag = c - p;
+                if (p - c > w->worst_lead) w->worst_lead = p - c;
+            }
+        }
+        int64_t c = hxu_media_clock(m);
+        if (c < w->lo) w->lo = c;
+        if (c > w->hi) w->hi = c;
+        nap(4);
+    }
+}
+
+static int wait_end(hxu_media *m, int ms) {
+    uint64_t t0 = now_us();
+    while (now_us() - t0 < (uint64_t)ms * 1000) { hxu_media_update(m); int e = hxu_media_ended(m); if (e) return e; nap(4); }
+    return 0;
+}
+
+static void seeking(hxu *ui, hxmix *mix, hxm_out *out) {
+    watch w;
+    /* pause: the clock and the picture stop; resuming carries on from there */
+    {
+        hxu_media_decoder d = fake_dec(1, 1, 1000);
+        hxu_media *m = hxu_media_open(ui, &d, &(hxu_media_desc){ .mix = mix, .out = out });
+        pump(m, 300, &w);
+        hxu_media_pause(m, 1);
+        CHECK(hxu_media_paused(m), "paused");
+        nap(30);                                      /* the device's queue drains */
+        int64_t c0 = hxu_media_clock(m);
+        pump(m, 400, &w);
+        CHECK(w.hi - w.lo < 2000 && w.pictures == 0, "paused: the clock holds (%lld us) and no pictures (%d)",
+              (long long)(w.hi - w.lo), w.pictures);
+        CHECK(c0 > 200000 && c0 < 400000, "it paused where it was: %lld", (long long)c0);
+        hxu_media_pause(m, 0);
+        uint64_t t = now_us();
+        pump(m, 150, &w);
+        CHECK(w.lo >= c0 - 2000 && w.lo < c0 + 60000, "resumed from where it paused: %lld after %lld", (long long)w.lo, (long long)c0);
+        CHECK(w.worst_lag < 50000 && w.worst_lead <= 0, "in sync after resuming: lag %lld lead %lld",
+              (long long)w.worst_lag, (long long)w.worst_lead);
+        CHECK(wait_end(m, 3000) == 1, "ends after a pause");
+        double left = (now_us() - t) / 1e6;
+        CHECK(left > 0.55 && left < 0.95, "the rest took its length: %.2f s for %.2f", left, (1000000 - c0) / 1e6);
+        hxu_media_close(m);
+    }
+    /* seek forward while playing: lands exactly, then plays in sync and ends on time */
+    {
+        hxu_media_decoder d = fake_dec(1, 1, 4000);
+        hxu_media *m = hxu_media_open(ui, &d, &(hxu_media_desc){ .mix = mix, .out = out });
+        pump(m, 200, &w);
+        uint64_t t = now_us();
+        CHECK(hxu_media_seek(m, 2230000) == 0, "seek accepted");
+        pump(m, 300, &w);
+        CHECK(w.first_pic >= 2230000 - 50000 && w.first_pic <= 2230000, "the first picture is the one at the target: %lld",
+              (long long)w.first_pic);
+        CHECK(w.lo >= 2230000 - 1000 && w.hi < 2230000 + 360000, "the clock starts at the target: %lld..%lld",
+              (long long)w.lo, (long long)w.hi);
+        CHECK(w.worst_lag < 50000 && w.worst_lead <= 0, "in sync after the seek: lag %lld lead %lld",
+              (long long)w.worst_lag, (long long)w.worst_lead);
+        CHECK(wait_end(m, 4000) == 1, "ends after a seek");
+        double took = (now_us() - t) / 1e6;
+        CHECK(took > 1.65 && took < 2.2, "from the seek to the end: %.2f s for 1.77 s of clip", took);
+        CHECK(hxm_stream_underruns(mix, 0) <= 255, "-");
+        /* after the end, seek back: it plays again */
+        CHECK(hxu_media_seek(m, 3500000) == 0 && !hxu_media_ended(m), "seek after the end: not ended");
+        t = now_us();
+        CHECK(wait_end(m, 3000) == 1, "plays to the end again");
+        took = (now_us() - t) / 1e6;
+        CHECK(took > 0.4 && took < 0.9, "half a second of it: %.2f s", took);
+        /* seek while paused: the picture there shows, the clock sits at the target, no sound moves */
+        hxu_media_pause(m, 1);
+        hxu_media_seek(m, 1010000);
+        pump(m, 300, &w);
+        CHECK(w.pictures == 1 && w.first_pic >= 960000 && w.first_pic <= 1010000, "paused seek shows one picture: %d at %lld",
+              w.pictures, (long long)w.first_pic);
+        CHECK(w.lo == 1010000 && w.hi == 1010000, "and the clock sits at the target: %lld..%lld", (long long)w.lo, (long long)w.hi);
+        hxu_media_pause(m, 0);
+        pump(m, 300, &w);
+        CHECK(w.lo >= 1009000 && w.hi > 1200000 && w.hi < 1400000, "then plays on from there: %lld..%lld", (long long)w.lo, (long long)w.hi);
+        CHECK(w.worst_lag < 50000 && w.worst_lead <= 0, "in sync: lag %lld lead %lld", (long long)w.worst_lag, (long long)w.worst_lead);
+        /* a burst of seeks, back and forth, faster than anything can decode: still lands on the last */
+        for (int i = 0; i < 25; i++) { hxu_media_seek(m, (int64_t)(i * 7919 % 37) * 100000); hxu_media_update(m); nap(i % 3); }
+        hxu_media_seek(m, 2600000);
+        pump(m, 300, &w);
+        CHECK(w.first_pic >= 2550000 && w.first_pic <= 2600000 && w.lo >= 2599000 && w.hi < 2600000 + 360000,
+              "after 25 quick seeks it lands on the last: picture %lld, clock %lld..%lld", (long long)w.first_pic,
+              (long long)w.lo, (long long)w.hi);
+        hxu_media_close(m);
+    }
+    /* pictures alone: seeking and pausing on wall time */
+    {
+        hxu_media_decoder d = fake_dec(0, 1, 3000);
+        hxu_media *m = hxu_media_open(ui, &d, &(hxu_media_desc){ .mix = mix, .out = out });
+        pump(m, 100, &w);
+        hxu_media_seek(m, 1500000);
+        pump(m, 200, &w);
+        CHECK(w.first_pic >= 1450000 && w.first_pic <= 1500000 && w.lo >= 1500000 && w.hi < 1500000 + 260000,
+              "video alone: seek lands (picture %lld, clock %lld..%lld)", (long long)w.first_pic, (long long)w.lo, (long long)w.hi);
+        hxu_media_pause(m, 1);
+        pump(m, 200, &w);
+        CHECK(w.hi == w.lo && w.pictures == 0, "video alone: paused holds");
+        hxu_media_pause(m, 0);
+        CHECK(wait_end(m, 3000) == 1, "video alone: ends");
+        hxu_media_close(m);
+    }
+    /* a decoder that can't seek says so */
+    {
+        hxu_media_decoder d = fake_dec(1, 1, 300);
+        d.seek = NULL;
+        hxu_media *m = hxu_media_open(ui, &d, &(hxu_media_desc){ .mix = mix, .out = out });
+        CHECK(hxu_media_seek(m, 100000) == -1, "no seek in the decoder: -1");
+        hxu_media_close(m);
     }
 }
 
@@ -216,6 +355,7 @@ int main(void) {
         hxu_media_close(m);
     }
 
+    seeking(ui, mix, out);
     hxm_out_stop(out);
     hxm_destroy(mix);
     hxu_close(ui);

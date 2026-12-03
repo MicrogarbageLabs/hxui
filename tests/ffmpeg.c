@@ -81,6 +81,25 @@ int main(int argc, char **argv) {
         CHECK(llabs(beeps[i] - want) < 2000, "beep %d at %.4f s, wants %.4f", i, beeps[i] / 1e6, want / 1e6);
         CHECK(llabs(flashes[i] - want) < 17000, "flash %d at %.4f s, wants %.4f (within half a frame)", i, flashes[i] / 1e6, want / 1e6);
     }
+
+    /* seek back to 2.4 s: the decoding starts at or before it (a keyframe), and the
+       flashes and beeps at 2.5 and 3.5 s come again, still together */
+    CHECK(d.seek && d.flush, "the decoder can seek");
+    CHECK(d.seek(d.self, 2400000) == 0, "seek to 2.4 s");
+    d.flush(d.self, HXU_MEDIA_AUDIO);
+    d.flush(d.self, HXU_MEDIA_VIDEO);
+    nb = nf = 0; bright = 0; last_loud = -1000000; last_v = -1; frames_seen = 0; apos = -1;
+    int64_t first_v = -1, first_a = -1;
+    while ((k = d.read(d.self, &p)) > 0) {
+        if (k == HXU_MEDIA_AUDIO) { d.audio(d.self, p, on_pcm, NULL); if (first_a < 0) first_a = apos; }
+        else { d.video(d.self, p, on_pic, &d.info); if (first_v < 0 && frames_seen) first_v = last_v; }
+        d.packet_free(d.self, p);
+    }
+    CHECK(first_v >= 0 && first_v <= 2400000, "pictures start at or before the target: %lld", (long long)first_v);
+    int got = 0;
+    for (int i = 0; i < nb; i++) for (int j = 0; j < nf; j++)
+        if (beeps[i] > 2400000 && llabs(beeps[i] - flashes[j]) < 17000) got++;
+    CHECK(got == 2, "after the seek, the beeps at 2.5 and 3.5 s meet their flashes (%d of 2; %d beeps, %d flashes)", got, nb, nf);
     d.close(d.self);
     printf(fails ? "ffmpeg (%s): %d of %d FAILED\n" : "ffmpeg (%s): %d checks ok\n", rgba ? "rgba" : "yuv", fails ? fails : checks, checks);
     return fails != 0;

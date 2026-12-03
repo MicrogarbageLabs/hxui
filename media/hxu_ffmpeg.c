@@ -152,6 +152,34 @@ static int ff_video(void *self, void *packet, hxu_media_pic_fn emit, void *ctx) 
 }
 
 static void ff_packet_free(void *self, void *packet) { (void)self; AVPacket *p = packet; av_packet_free(&p); }
+
+/* the read thread: the keyframe at or before us; hxu_media drops what comes before us */
+static int ff_seek(void *self, int64_t us) {
+    ff *f = self;
+    int64_t ts = us + f->start;
+    int e = avformat_seek_file(f->fmt, -1, INT64_MIN, ts, ts, 0);
+    if (e < 0) e = avformat_seek_file(f->fmt, -1, INT64_MIN, ts, INT64_MAX, 0);   /* nothing before: the first after */
+    if (e < 0) {
+        char msg[128];
+        av_strerror(e, msg, sizeof msg);
+        fprintf(stderr, "hxu_ffmpeg: seek: %s\n", msg);
+        return -1;
+    }
+    f->flushed = 0;                     /* the end can come again */
+    return 0;
+}
+
+/* the audio or the video thread, after a seek: forget what the decoder holds */
+static void ff_flush(void *self, int kind) {
+    ff *f = self;
+    if (kind == HXU_MEDIA_AUDIO && f->ac) {
+        avcodec_flush_buffers(f->ac);
+        swr_close(f->swr);              /* drop the resampler's leftovers */
+        swr_init(f->swr);
+    } else if (kind == HXU_MEDIA_VIDEO && f->vc) {
+        avcodec_flush_buffers(f->vc);
+    }
+}
 static void ff_abort(void *self) { atomic_store(&((ff *)self)->abort, 1); }
 
 static void ff_close(void *self) {
@@ -259,5 +287,9 @@ int hxu_ffmpeg_open(hxu_media_decoder *dec, const char *url, const hxu_ffmpeg_op
     dec->packet_free = ff_packet_free;
     dec->abort = ff_abort;
     dec->close = ff_close;
+    if (dec->info.duration_us > 0) {    /* a live stream has no duration and no seeking */
+        dec->seek = ff_seek;
+        dec->flush = ff_flush;
+    }
     return 0;
 }

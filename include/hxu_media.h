@@ -64,6 +64,13 @@ typedef struct {
     void (*packet_free)(void *self, void *packet);
     void (*abort)(void *self);                        /* optional: make a blocked read return */
     void (*close)(void *self);
+    /* optional, for hxu_media_seek. seek runs on the read thread: go to a
+     * point at or before us (a keyframe), so the next reads start there.
+     * flush runs on the audio or the video thread (kind HXU_MEDIA_AUDIO or
+     * _VIDEO) once the seek is done: forget the frames held back. Decoding
+     * before the target is dropped for you, so the seek lands exactly. */
+    int  (*seek)(void *self, int64_t us);
+    void (*flush)(void *self, int kind);
 } hxu_media_decoder;
 
 typedef struct {
@@ -87,6 +94,14 @@ hxu_image *hxu_media_image(hxu_media *m);          /* the picture; NULL without 
 int64_t    hxu_media_clock(hxu_media *m);          /* the stream time being heard (or shown), us */
 int64_t    hxu_media_picture_time(hxu_media *m);   /* the time of the frame on show; -1 before the first */
 int        hxu_media_ended(hxu_media *m);          /* 1 when everything has played, -1 on a decoder error */
+
+/* Owner thread. Pausing stops the clock: the sound fades out and holds, the
+ * picture stays. Seeking goes to us (clamped at 0): the picture there shows
+ * at once, paused or not, and the sound picks up there; -1 if the decoder
+ * can't seek. A seek after the end plays again. */
+void       hxu_media_pause(hxu_media *m, int paused);
+int        hxu_media_paused(hxu_media *m);
+int        hxu_media_seek(hxu_media *m, int64_t us);
 const hxu_media_info *hxu_media_info_of(const hxu_media *m);
 uint32_t   hxu_media_dropped(const hxu_media *m);  /* frames that came too late to show */
 
