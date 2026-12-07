@@ -35,7 +35,7 @@
 extern "C" {
 #endif
 
-#define HXC_ABI 2
+#define HXC_ABI 3
 #define HXC_NOPTS INT64_MIN    /* a time that isn't known */
 
 enum { HXC_VIDEO = 1, HXC_AUDIO = 2 };
@@ -53,7 +53,27 @@ typedef struct {
     int         rate, channels; /* audio, if the container says */
     int         block_align, bits;   /* audio: for PCM and the like */
     int         threads;        /* video: decoding threads; 0 = the pack picks, 1 = none */
+    int         gpu;            /* video: HXC_GPU_* kinds the caller can draw straight from the GPU */
 } hxc_params;
+
+/* A picture left on the GPU (zero-copy), when hxc_params.gpu allows and the
+ * pack can: two planes, Y and then U and V interleaved at half size (NV12,
+ * or P010 for 10-bit), each a Linux DMA-BUF. The caller owns it and must
+ * call release once it's no longer drawn (any thread): until then the
+ * decoder won't reuse its memory. */
+enum { HXC_GPU_DMABUF = 1 };
+typedef struct hxc_gpu {
+    int type;                   /* HXC_GPU_DMABUF */
+    int width, height, color;   /* shown size (the planes may be padded); HXC_BT* | HXC_FULL_RANGE */
+    int nplanes;                /* 2 */
+    struct {
+        int      fd;
+        uint32_t fourcc;        /* DRM format: R8 then GR88, or R16 then GR1616 */
+        uint32_t offset, pitch;
+        uint64_t modifier;      /* DRM format modifier */
+    } plane[2];
+    void (*release)(struct hxc_gpu *g);
+} hxc_gpu;
 
 /* a packet: what the container gave, as it gave it */
 typedef struct {
@@ -77,6 +97,8 @@ typedef struct {
     /* audio: interleaved int16, 1 or 2 channels (more are mixed down) */
     int            rate, channels, frames;
     const int16_t *pcm;
+    /* video, instead of planes: a picture left on the GPU, now the caller's */
+    hxc_gpu       *gpu;
 } hxc_frame;
 
 typedef struct hxc_decoder hxc_decoder;

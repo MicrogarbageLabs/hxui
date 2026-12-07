@@ -63,6 +63,25 @@ typedef ptrdiff_t     GLsizeiptr, GLintptr;
 #define GL_FRAMEBUFFER_COMPLETE  0x8CD5
 #define GL_COLOR_ATTACHMENT0     0x8CE0
 #define GL_FRAMEBUFFER           0x8D40
+#define GL_FRONT                 0x0404
+#define GL_BACK                  0x0405
+#define GL_ALWAYS                0x0207
+#define GL_EQUAL                 0x0202
+#define GL_NOTEQUAL              0x0205
+#define GL_KEEP                  0x1E00
+#define GL_ZERO                  0
+#define GL_INCR                  0x1E02
+#define GL_INVERT                0x150A
+#define GL_INCR_WRAP             0x8507
+#define GL_DECR_WRAP             0x8508
+#define GL_STENCIL_TEST          0x0B90
+#define GL_STENCIL_BITS          0x0D57
+#define GL_STENCIL_BUFFER_BIT    0x0400
+#define GL_RENDERBUFFER          0x8D41
+#define GL_STENCIL_INDEX8        0x8D48
+#define GL_DEPTH24_STENCIL8      0x88F0
+#define GL_STENCIL_ATTACHMENT    0x8D20
+#define GL_DEPTH_ATTACHMENT      0x8D00
 
 #define HXU_GL_FUNCS(X) \
     X(void,   ActiveTexture, (GLenum)) \
@@ -77,22 +96,29 @@ typedef ptrdiff_t     GLsizeiptr, GLintptr;
     X(GLenum, CheckFramebufferStatus, (GLenum)) \
     X(void,   Clear, (GLbitfield)) \
     X(void,   ClearColor, (GLfloat, GLfloat, GLfloat, GLfloat)) \
+    X(void,   ClearStencil, (GLint)) \
+    X(void,   ColorMask, (GLboolean, GLboolean, GLboolean, GLboolean)) \
     X(void,   CompileShader, (GLuint)) \
     X(GLuint, CreateProgram, (void)) \
     X(GLuint, CreateShader, (GLenum)) \
     X(void,   DeleteBuffers, (GLsizei, const GLuint *)) \
     X(void,   DeleteFramebuffers, (GLsizei, const GLuint *)) \
     X(void,   DeleteProgram, (GLuint)) \
+    X(void,   DeleteRenderbuffers, (GLsizei, const GLuint *)) \
     X(void,   DeleteShader, (GLuint)) \
     X(void,   DeleteTextures, (GLsizei, const GLuint *)) \
     X(void,   Disable, (GLenum)) \
+    X(void,   DrawArrays, (GLenum, GLint, GLsizei)) \
     X(void,   DrawElements, (GLenum, GLsizei, GLenum, const void *)) \
     X(void,   Enable, (GLenum)) \
     X(void,   EnableVertexAttribArray, (GLuint)) \
+    X(void,   FramebufferRenderbuffer, (GLenum, GLenum, GLenum, GLuint)) \
     X(void,   FramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint)) \
     X(void,   GenBuffers, (GLsizei, GLuint *)) \
     X(void,   GenFramebuffers, (GLsizei, GLuint *)) \
+    X(void,   GenRenderbuffers, (GLsizei, GLuint *)) \
     X(void,   GenTextures, (GLsizei, GLuint *)) \
+    X(void,   GetIntegerv, (GLenum, GLint *)) \
     X(void,   GetProgramInfoLog, (GLuint, GLsizei, GLsizei *, GLchar *)) \
     X(void,   GetProgramiv, (GLuint, GLenum, GLint *)) \
     X(void,   GetShaderInfoLog, (GLuint, GLsizei, GLsizei *, GLchar *)) \
@@ -101,13 +127,21 @@ typedef ptrdiff_t     GLsizeiptr, GLintptr;
     X(GLint,  GetUniformLocation, (GLuint, const GLchar *)) \
     X(void,   LinkProgram, (GLuint)) \
     X(void,   PixelStorei, (GLenum, GLint)) \
+    X(void,   BindRenderbuffer, (GLenum, GLuint)) \
+    X(void,   RenderbufferStorage, (GLenum, GLenum, GLsizei, GLsizei)) \
     X(void,   ReadPixels, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *)) \
     X(void,   Scissor, (GLint, GLint, GLsizei, GLsizei)) \
     X(void,   ShaderSource, (GLuint, GLsizei, const GLchar *const *, const GLint *)) \
+    X(void,   StencilFunc, (GLenum, GLint, GLuint)) \
+    X(void,   StencilMask, (GLuint)) \
+    X(void,   StencilOp, (GLenum, GLenum, GLenum)) \
+    X(void,   StencilOpSeparate, (GLenum, GLenum, GLenum, GLenum)) \
     X(void,   TexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *)) \
     X(void,   TexParameteri, (GLenum, GLenum, GLint)) \
     X(void,   TexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *)) \
+    X(void,   Uniform1f, (GLint, GLfloat)) \
     X(void,   Uniform1i, (GLint, GLint)) \
+    X(void,   Uniform2f, (GLint, GLfloat, GLfloat)) \
     X(void,   Uniform4f, (GLint, GLfloat, GLfloat, GLfloat, GLfloat)) \
     X(void,   UseProgram, (GLuint)) \
     X(void,   VertexAttribPointer, (GLuint, GLint, GLenum, GLboolean, GLsizei, const void *)) \

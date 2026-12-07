@@ -31,6 +31,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if HXC_VAAPI           /* the Linux hw pack: VAAPI pictures handed over as DMA-BUFs */
+#include <libavutil/hwcontext_vaapi.h>
+#include <unistd.h>
+#include <va/va.h>
+#include <va/va_drmcommon.h>
+#endif
+
 #ifndef HXC_PACK_NAME
 #define HXC_PACK_NAME "pack"
 #endif
@@ -50,6 +57,7 @@ struct hxc_decoder {
     int             hw_only;    /* a decoder with no software path (FFmpeg's AV1) */
     int             no_way;     /* ... and the GPU turned this stream down */
     AVFrame        *sw;         /* a picture copied back */
+    int             gpu;        /* HXC_GPU_* the caller takes; cleared if handing over fails */
 };
 
 static int grow(hxc_decoder *d, size_t n) {
@@ -125,6 +133,8 @@ static hxc_decoder *p_open(const hxc_params *p, char *err, size_t es) {
         c->thread_count = p->threads;           /* 0: FFmpeg picks */
         c->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
         if (!(d->sw = av_frame_alloc())) { snprintf(err, es, "out of memory"); goto fail; }
+        d->gpu = p->gpu;
+        if (d->gpu) c->extra_hw_frames = 8;     /* the caller holds a few pictures (queued, on screen) */
         d->hw_only = codec->id == AV_CODEC_ID_AV1 && !strcmp(codec->name, "av1");
         open_hw(d, codec);
         if (d->hwfmt == AV_PIX_FMT_NONE && d->hw_only) {
@@ -353,6 +363,52 @@ static int sound(hxc_decoder *d, hxc_frame *o) {
     return HXC_FRAME;
 }
 
+#if HXC_VAAPI
+/* a VAAPI picture as DMA-BUFs: the fds, and a reference to the frame so the
+   decoder leaves its surface alone until release */
+typedef struct { hxc_gpu g; AVFrame *f; int fds[4], nfds; } va_gpu;
+
+static void va_release(hxc_gpu *g) {
+    va_gpu *v = (va_gpu *)g;
+    for (int i = 0; i < v->nfds; i++) close(v->fds[i]);
+    av_frame_free(&v->f);
+    av_free(v);
+}
+
+static hxc_gpu *va_export(hxc_decoder *d, AVFrame *f) {
+    AVVAAPIDeviceContext *hw = ((AVHWDeviceContext *)d->dev->data)->hwctx;
+    VASurfaceID id = (VASurfaceID)(uintptr_t)f->data[3];
+    VADRMPRIMESurfaceDescriptor desc;
+    if (vaExportSurfaceHandle(hw->display, id, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+                              VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_SEPARATE_LAYERS, &desc) != VA_STATUS_SUCCESS)
+        return NULL;
+    va_gpu *v = av_mallocz(sizeof *v);
+    if (!v) { for (uint32_t i = 0; i < desc.num_objects; i++) close(desc.objects[i].fd); return NULL; }
+    for (uint32_t i = 0; i < desc.num_objects && i < 4; i++) v->fds[v->nfds++] = desc.objects[i].fd;
+    int ok = desc.num_layers == 2 && desc.num_objects <= 4 && vaSyncSurface(hw->display, id) == VA_STATUS_SUCCESS &&
+             (v->f = av_frame_clone(f)) != NULL;
+    for (int l = 0; ok && l < 2; l++) {
+        uint32_t o = desc.layers[l].object_index[0];
+        ok = desc.layers[l].num_planes == 1 && o < desc.num_objects;
+        if (ok) {
+            v->g.plane[l].fd = desc.objects[o].fd;
+            v->g.plane[l].fourcc = desc.layers[l].drm_format;
+            v->g.plane[l].offset = desc.layers[l].offset[0];
+            v->g.plane[l].pitch = desc.layers[l].pitch[0];
+            v->g.plane[l].modifier = desc.objects[o].drm_format_modifier;
+        }
+    }
+    if (!ok) { va_release(&v->g); return NULL; }
+    v->g.type = HXC_GPU_DMABUF;
+    v->g.width = f->width;
+    v->g.height = f->height;
+    v->g.color = color_of(f);
+    v->g.nplanes = 2;
+    v->g.release = va_release;
+    return &v->g;
+}
+#endif
+
 /* a frame we can't convert is an HXC_ERROR; the next receive goes on past it */
 static int p_receive(hxc_decoder *d, hxc_frame *o) {
     int e = avcodec_receive_frame(d->c, d->f);
@@ -364,6 +420,17 @@ static int p_receive(hxc_decoder *d, hxc_frame *o) {
     o->pts = t == AV_NOPTS_VALUE ? HXC_NOPTS : t;
     if (d->kind != HXC_VIDEO) return sound(d, o);
     AVFrame *pic = d->f;
+#if HXC_VAAPI
+    if ((d->gpu & HXC_GPU_DMABUF) && pic->format == AV_PIX_FMT_VAAPI) {   /* on the GPU: hand it over as it is */
+        if ((o->gpu = va_export(d, pic))) {
+            o->width = pic->width;
+            o->height = pic->height;
+            o->color = o->gpu->color;
+            return HXC_FRAME;
+        }
+        d->gpu = 0;                             /* it won't export: copies from now on */
+    }
+#endif
     if (d->hwfmt != AV_PIX_FMT_NONE && pic->format == d->hwfmt) {     /* on the GPU: copy it back */
         av_frame_unref(d->sw);
         /* map it and convert from there: a transfer would copy it once more first */

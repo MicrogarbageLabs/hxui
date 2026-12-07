@@ -18,8 +18,9 @@
 #include <string.h>
 #include <stdio.h>
 
-#define MAXQ 1024                 /* quads per draw call: 256 KB of vertices */
-#define VFLOATS 16                /* pos2 local2 half2 params4 color4 uv2 */
+#define MAXQ 1024                 /* quads per draw call: 384 KB of vertices */
+#define MAXV (MAXQ * 4)
+#define VFLOATS 24                /* pos2 local2 half2 params4 color4 uv2 color2_4 extra4 */
 
 typedef struct {
 #define X(ret, name, args) ret (HXU_GLAPI *name) args;
@@ -27,15 +28,22 @@ typedef struct {
 #undef X
 } glfn;
 
-typedef struct { GLuint tex; int w, h; GLuint u, v; int cs; } gtex;   /* u, v: a YUV image's chroma planes */
-typedef struct { gtex t; GLuint fbo; } gtarget;
-typedef struct { GLuint fbo; int w, h, flip; } gframe;
+typedef struct {
+    GLuint tex; int w, h; GLuint u, v; int cs;   /* u, v: a YUV image's chroma planes */
+    /* a YUV image showing a GPU picture (hxu_image_update_gpu): Y and the
+       interleaved UV, imported; the picture is held until the next one */
+    GLuint gy, guv;
+    int gpu, gcs;
+    hxu_gpu_picture *pic;
+} gtex;
+typedef struct { gtex t; GLuint fbo, rb; int nostencil; } gtarget;   /* rb: the stencil, made when a path needs it */
+typedef struct { GLuint fbo; int w, h, flip; gtarget *tg; } gframe;
 
 typedef struct {
     glfn     gl;
     GLuint   prog, vbo, ibo, white;
-    GLint    u_xf, u_tex, u_tex1, u_tex2, u_yuv[3];
-    float    v[MAXQ * 4 * VFLOATS];
+    GLint    u_xf, u_tex, u_tex1, u_tex2, u_yuv[3], u_cut, u_band;
+    float    v[MAXV * VFLOATS];
     int      nq;
     GLuint   cur_tex;             /* bound for the current batch */
     GLuint   cur_u, cur_v;        /* units 1 and 2, for YUV */
@@ -44,6 +52,9 @@ typedef struct {
     int      depth;
     char     renderer[128];
     int      offscreen;           /* the "screen" is screen_t, not framebuffer 0 */
+    int      win_stencil;         /* the window has a stencil buffer */
+    int      sc_on, sc[4];        /* the scissor, as set (GL's coordinates) */
+    int      warned;
     void    *screen_t;
 } gd;
 
@@ -51,24 +62,32 @@ typedef struct {
 
 static const char *VS =
     "attribute vec2 a_pos;\n"
-    "attribute vec2 a_local;\n"
-    "attribute vec2 a_half;\n"
+    "attribute vec4 a_geo;\n"
     "attribute vec4 a_params;\n"
     "attribute vec4 a_color;\n"
     "attribute vec2 a_uv;\n"
+    "attribute vec4 a_color2;\n"
+    "attribute vec4 a_extra;\n"
     "uniform vec4 u_xf;\n"
-    "varying vec2 v_local;\n"
-    "varying vec2 v_half;\n"
+    "varying vec4 v_geo;\n"
     "varying vec4 v_params;\n"
     "varying vec4 v_color;\n"
     "varying vec2 v_uv;\n"
+    "varying vec4 v_color2;\n"
+    "varying vec4 v_extra;\n"
     "void main() {\n"
-    "  v_local = a_local; v_half = a_half; v_params = a_params; v_color = a_color; v_uv = a_uv;\n"
+    "  v_geo = a_geo; v_params = a_params; v_color = a_color; v_uv = a_uv; v_color2 = a_color2; v_extra = a_extra;\n"
     "  gl_Position = vec4(a_pos * u_xf.xy + u_xf.zw, 0.0, 1.0);\n"
     "}\n";
 
 /* GLSL ES 1.00, which desktop GL 2.0+ also compiles as GLSL 1.10 once the
-   precision lines (ES only) are skipped: the same shader runs on Windows' GL */
+   precision lines (ES only) are skipped: the same shader runs on Windows' GL.
+   v_geo: the point relative to the quad's centre, unturned (xy), and the
+   quad's half size (zw; an arc's sin and cos of half its sweep).
+   v_params: radius (an arc's), stroke, the mode, gray.
+   v_extra: the gradient's coordinate (xy), its kind, the edge's softness.
+   Modes: 0 rounded rectangle, 1 image, 2 mask, 3 YUV, 4 NV12, 5 ellipse,
+   6 arc (v_uv: round caps, half the width), 7 path triangles (v_uv.x: coverage) */
 static const char *FS =
     "#ifdef GL_ES\n"
     "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
@@ -81,34 +100,61 @@ static const char *FS =
     "uniform sampler2D u_tex1;\n"   /* YUV: the U and V planes; Y is u_tex */
     "uniform sampler2D u_tex2;\n"
     "uniform vec4 u_yuv[3];\n"      /* rows of R, G, B from (Y, U, V, 1) */
-    "varying vec2 v_local;\n"
-    "varying vec2 v_half;\n"
-    "varying vec4 v_params;\n"   /* radius, stroke, 0 shape / 1 image / 2 mask / 3 YUV, gray */
+    "uniform float u_cut;\n"        /* path triangles under this coverage are dropped */
+    "uniform vec2 u_band;\n"        /* their coverage: u_band.x + u_band.y * theirs */
+    "varying vec4 v_geo;\n"
+    "varying vec4 v_params;\n"
     "varying vec4 v_color;\n"
     "varying vec2 v_uv;\n"
+    "varying vec4 v_color2;\n"
+    "varying vec4 v_extra;\n"
     "void main() {\n"
-    "  vec4 c = v_color;\n"
-    "  if (v_params.z > 2.5) {\n"
-    "    vec4 p = vec4(texture2D(u_tex, v_uv).a, texture2D(u_tex1, v_uv).a, texture2D(u_tex2, v_uv).a, 1.0);\n"
-    "    c *= vec4(clamp(vec3(dot(p, u_yuv[0]), dot(p, u_yuv[1]), dot(p, u_yuv[2])), 0.0, 1.0), 1.0);\n"
-    "  } else if (v_params.z > 1.5) {\n"
-    "    c *= texture2D(u_tex, v_uv).a;\n"
-    "  } else if (v_params.z > 0.5) {\n"
-    "    c *= texture2D(u_tex, v_uv);\n"
-    "  } else {\n"
-    "    float r = v_params.x;\n"
-    "    vec2 q = abs(v_local) - v_half + r;\n"
-    "    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;\n"
-    "    float a = clamp(0.5 - d, 0.0, 1.0);\n"
+    "  float m = v_params.z;\n"
+    "  float t = v_extra.z > 1.5 ? length(v_extra.xy) : v_extra.x;\n"
+    "  vec4 c = mix(v_color, v_color2, clamp(t, 0.0, 1.0));\n"
+    "  if (m > 6.5) {\n"
+    "    if (v_uv.x < u_cut) discard;\n"
+    "    c *= u_band.x + u_band.y * v_uv.x;\n"
+    "  } else if (m > 4.5 || m < 0.5) {\n"
+    "    vec2 p = v_geo.xy;\n"
+    "    float d;\n"
+    "    if (m > 5.5) {\n"                 /* an arc about +y */
+    "      vec2 sc = v_geo.zw;\n"
+    "      p.x = abs(p.x);\n"
+    "      float ring = abs(length(p) - v_params.x) - v_uv.y;\n"
+    "      if (v_uv.x > 0.5) d = sc.y * p.x > sc.x * p.y ? length(p - sc * v_params.x) - v_uv.y : ring;\n"
+    "      else d = max(ring, length(p - sc * clamp(dot(p, sc), 0.0, v_params.x + v_uv.y + 2.0)) * sign(sc.y * p.x - sc.x * p.y));\n"
+    "    } else if (m > 4.5) {\n"          /* an ellipse: the distance, nearly */
+    "      float s = max(v_geo.z, v_geo.w);\n"
+    "      vec2 r = v_geo.zw / s, q = p / s;\n"
+    "      float k0 = length(q / r), k1 = length(q / (r * r));\n"
+    "      d = k1 > 1e-5 ? s * k0 * (k0 - 1.0) / k1 : -min(v_geo.z, v_geo.w);\n"
+    "    } else {\n"
+    "      float r = v_params.x;\n"
+    "      vec2 q = abs(p) - v_geo.zw + r;\n"
+    "      d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;\n"
+    "    }\n"
+    "    float f = max(v_extra.w, 1.0);\n"
+    "    float a = clamp(0.5 - d / f, 0.0, 1.0);\n"
+    "    if (f > 1.5) a = a * a * (3.0 - 2.0 * a);\n"
     "    if (v_params.y > 0.0) a *= clamp(d + v_params.y + 0.5, 0.0, 1.0);\n"
     "    c *= a;\n"
+    "  } else if (m > 2.5) {\n"
+    "    vec4 p = m > 3.5\n"     /* NV12 from the GPU: Y in red; U, V in red, green */
+    "      ? vec4(texture2D(u_tex, v_uv).r, texture2D(u_tex1, v_uv).rg, 1.0)\n"
+    "      : vec4(texture2D(u_tex, v_uv).a, texture2D(u_tex1, v_uv).a, texture2D(u_tex2, v_uv).a, 1.0);\n"
+    "    c *= vec4(clamp(vec3(dot(p, u_yuv[0]), dot(p, u_yuv[1]), dot(p, u_yuv[2])), 0.0, 1.0), 1.0);\n"
+    "  } else if (m > 1.5) {\n"
+    "    c *= texture2D(u_tex, v_uv).a;\n"
+    "  } else {\n"
+    "    c *= texture2D(u_tex, v_uv);\n"
     "  }\n"
     "  float l = dot(c.rgb, vec3(0.299, 0.587, 0.114));\n"
     "  c.rgb = mix(c.rgb, vec3(l * 0.6 + 0.12 * c.a), v_params.w);\n"
     "  gl_FragColor = c;\n"
     "}\n";
 
-enum { A_POS, A_LOCAL, A_HALF, A_PARAMS, A_COLOR, A_UV };
+enum { A_POS, A_GEO, A_PARAMS, A_COLOR, A_UV, A_COLOR2, A_EXTRA };
 
 static GLuint shader(gd *d, GLenum type, const char *src) {
     GLuint s = d->gl.CreateShader(type);
@@ -153,7 +199,10 @@ static void bind_tex(gd *d, GLuint t) {
     d->cur_tex = t;
 }
 
-/* the rows that turn normalised Y, U, V into R, G, B, for each matrix and range */
+/* the rows that turn normalised Y, U, V into R, G, B, for each matrix and range.
+   cs | DEEP16: 10-bit samples held high in 16-bit texels (P010), which read as
+   v * 64 / 65535; scaled to v / 1020, the 8-bit convention (8-bit v = 10-bit v / 4) */
+#define DEEP16 0x100
 static void yuv_rows(int cs, float rows[3][4]) {
     float kr = (cs & HXU_YUV_BT709) ? 0.2126f : 0.299f, kb = (cs & HXU_YUV_BT709) ? 0.0722f : 0.114f, kg = 1 - kr - kb;
     float ys = 1, y0 = 0, cs_ = 1;                 /* full range */
@@ -161,28 +210,53 @@ static void yuv_rows(int cs, float rows[3][4]) {
     float rv = 2 * (1 - kr) * cs_, bu = 2 * (1 - kb) * cs_;
     float gu = -2 * kb * (1 - kb) / kg * cs_, gv = -2 * kr * (1 - kr) / kg * cs_;
     float k[3][3] = { { ys, 0, rv }, { ys, gu, gv }, { ys, bu, 0 } };
+    float in = (cs & DEEP16) ? 65535.0f / (64.0f * 1020.0f) : 1.0f;
     for (int i = 0; i < 3; i++) {
-        rows[i][0] = k[i][0]; rows[i][1] = k[i][1]; rows[i][2] = k[i][2];
+        rows[i][0] = k[i][0] * in; rows[i][1] = k[i][1] * in; rows[i][2] = k[i][2] * in;
         rows[i][3] = -k[i][0] * y0 - (k[i][1] + k[i][2]) * 0.5f;   /* chroma is centred on 0.5 */
     }
 }
 
 static void bind_yuv(gd *d, const gtex *t) {
-    if (t->tex == d->cur_tex && t->u == d->cur_u && t->v == d->cur_v && t->cs == d->cur_cs) return;
+    GLuint y = t->gpu ? t->gy : t->tex, u = t->gpu ? t->guv : t->u, v = t->gpu ? 0 : t->v;
+    int cs = t->gpu ? t->gcs : t->cs;
+    if (y == d->cur_tex && u == d->cur_u && v == d->cur_v && cs == d->cur_cs) return;
     flush(d);
     d->gl.ActiveTexture(GL_TEXTURE0 + 1);
-    d->gl.BindTexture(GL_TEXTURE_2D, t->u);
+    d->gl.BindTexture(GL_TEXTURE_2D, u);
     d->gl.ActiveTexture(GL_TEXTURE0 + 2);
-    d->gl.BindTexture(GL_TEXTURE_2D, t->v);
+    d->gl.BindTexture(GL_TEXTURE_2D, v);
     d->gl.ActiveTexture(GL_TEXTURE0);
-    d->gl.BindTexture(GL_TEXTURE_2D, t->tex);
-    d->cur_tex = t->tex; d->cur_u = t->u; d->cur_v = t->v;
-    if (t->cs != d->cur_cs) {
+    d->gl.BindTexture(GL_TEXTURE_2D, y);
+    d->cur_tex = y; d->cur_u = u; d->cur_v = v;
+    if (cs != d->cur_cs) {
         float r[3][4];
-        yuv_rows(t->cs, r);
+        yuv_rows(cs, r);
         for (int i = 0; i < 3; i++) d->gl.Uniform4f(d->u_yuv[i], r[i][0], r[i][1], r[i][2], r[i][3]);
-        d->cur_cs = t->cs;
+        d->cur_cs = cs;
     }
+}
+
+/* where a gradient is at (x, y): linear, how far from start to end; radial, the offset over the radius */
+static void grad_at(const hxu_grad *g, float x, float y, float *gx, float *gy) {
+    *gx = *gy = 0;
+    if (g->kind == HXU_LINEAR) {
+        float dx = g->x1 - g->x0, dy = g->y1 - g->y0, l2 = dx * dx + dy * dy;
+        if (l2 > 0) *gx = ((x - g->x0) * dx + (y - g->y0) * dy) / l2;
+    } else if (g->kind == HXU_RADIAL) {
+        float r = g->x1 > 0 ? g->x1 : 1;
+        *gx = (x - g->x0) / r; *gy = (y - g->y0) / r;
+    }
+}
+
+/* one vertex: everything but the shape's own */
+static void put_paint(float *p, float x, float y, float r, float g, float b, float a, const hxu_grad *gr) {
+    p[0] = x; p[1] = y;
+    p[10] = r; p[11] = g; p[12] = b; p[13] = a;
+    if (gr->kind) { p[16] = gr->r2; p[17] = gr->g2; p[18] = gr->b2; p[19] = gr->a2; }
+    else { p[16] = r; p[17] = g; p[18] = b; p[19] = a; }
+    grad_at(gr, x, y, &p[20], &p[21]);
+    p[22] = (float)gr->kind;
 }
 
 static void g_quad(hxu *ui, const hxu_quad *q) {
@@ -191,21 +265,28 @@ static void g_quad(hxu *ui, const hxu_quad *q) {
     if (yuv) bind_yuv(d, q->img);
     else if (img) bind_tex(d, ((gtex *)q->img)->tex);
     if (d->nq == MAXQ) flush(d);
-    float pad = img ? 0.0f : 1.0f;     /* room for the anti-aliased edge */
+    float pad = img ? 0.0f : 1.0f + q->feather * 0.5f;     /* room for the soft edge */
     float cx = (q->x0 + q->x1) * 0.5f, cy = (q->y0 + q->y1) * 0.5f;
     float hx = (q->x1 - q->x0) * 0.5f, hy = (q->y1 - q->y0) * 0.5f;
-    float xs[2] = { q->x0 - pad, q->x1 + pad }, ys[2] = { q->y0 - pad, q->y1 + pad };
+    float cs = q->cs, sn = q->sn;
+    if (cs == 0 && sn == 0) cs = 1;
+    float ls[2] = { -hx - pad, hx + pad }, lt[2] = { -hy - pad, hy + pad };
     float us[2] = { q->u0, q->u1 }, vs[2] = { q->v0, q->v1 };
+    float mode = img ? (yuv ? (((gtex *)q->img)->gpu ? 4.0f : 3.0f) : q->mask ? 2.0f : 1.0f)
+                     : q->shape == HXU_SHAPE_ELLIPSE ? 5.0f : q->shape == HXU_SHAPE_ARC ? 6.0f : 0.0f;
+    int arc = !img && q->shape == HXU_SHAPE_ARC;
     float *v = &d->v[(size_t)d->nq * 4 * VFLOATS];
     for (int k = 0; k < 4; k++) {
         int i = k & 1, j = k >> 1;
         float *p = v + k * VFLOATS;
-        p[0] = xs[i]; p[1] = ys[j];
-        p[2] = xs[i] - cx; p[3] = ys[j] - cy;
-        p[4] = hx; p[5] = hy;
-        p[6] = q->radius; p[7] = q->stroke; p[8] = !img ? 0.0f : yuv ? 3.0f : q->mask ? 2.0f : 1.0f; p[9] = q->gray;
-        p[10] = q->r; p[11] = q->g; p[12] = q->b; p[13] = q->a;
-        p[14] = us[i]; p[15] = vs[j];
+        float lx = ls[i], ly = lt[j];
+        put_paint(p, cx + cs * lx - sn * ly, cy + sn * lx + cs * ly, q->r, q->g, q->b, q->a, &q->grad);
+        p[2] = lx; p[3] = ly;
+        p[4] = arc ? q->arc_s : hx; p[5] = arc ? q->arc_c : hy;
+        p[6] = arc ? q->arc_r : q->radius; p[7] = arc ? 0.0f : q->stroke;
+        p[8] = mode; p[9] = q->gray;
+        p[14] = arc ? (float)q->arc_round : us[i]; p[15] = arc ? q->arc_w : vs[j];
+        p[23] = q->feather;
     }
     d->nq++;
 }
@@ -213,10 +294,127 @@ static void g_quad(hxu *ui, const hxu_quad *q) {
 static void g_scissor(hxu *ui, const int *r) {
     gd *d = GD(ui);
     flush(d);
-    if (!r) { d->gl.Disable(GL_SCISSOR_TEST); return; }
+    if (!r) { d->sc_on = 0; d->gl.Disable(GL_SCISSOR_TEST); return; }
     d->gl.Enable(GL_SCISSOR_TEST);
     int y = d->frame.flip ? r[1] : d->frame.h - (r[1] + r[3]);
-    d->gl.Scissor(r[0], y, r[2] < 0 ? 0 : r[2], r[3] < 0 ? 0 : r[3]);
+    d->sc_on = 1;
+    d->sc[0] = r[0]; d->sc[1] = y; d->sc[2] = r[2] < 0 ? 0 : r[2]; d->sc[3] = r[3] < 0 ? 0 : r[3];
+    d->gl.Scissor(d->sc[0], d->sc[1], d->sc[2], d->sc[3]);
+}
+
+/* ---- paths: triangles, and the stencil ------------------------------------------- */
+
+/* a stencil on what's being drawn into: the window's, or a target's, made now */
+static int stencil_ready(gd *d) {
+    gtarget *t = d->frame.tg;
+    if (!t) return d->win_stencil;
+    if (t->rb) return 1;
+    if (t->nostencil) return 0;
+    static const GLenum fmts[2] = { GL_STENCIL_INDEX8, GL_DEPTH24_STENCIL8 };
+    d->gl.GenRenderbuffers(1, &t->rb);
+    for (int i = 0; i < 2; i++) {
+        d->gl.BindRenderbuffer(GL_RENDERBUFFER, t->rb);
+        d->gl.RenderbufferStorage(GL_RENDERBUFFER, fmts[i], t->t.w, t->t.h);
+        if (i) d->gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, t->rb);
+        d->gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, t->rb);
+        if (d->gl.CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+            d->gl.Disable(GL_SCISSOR_TEST);
+            d->gl.ClearStencil(0);
+            d->gl.Clear(GL_STENCIL_BUFFER_BIT);
+            if (d->sc_on) d->gl.Enable(GL_SCISSOR_TEST);
+            return 1;
+        }
+        d->gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+        if (i) d->gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
+    }
+    d->gl.DeleteRenderbuffers(1, &t->rb);
+    t->rb = 0;
+    t->nostencil = 1;
+    return 0;
+}
+
+static void tris(gd *d, const hxu_vtx *t, int n, const hxu_path_draw *p) {
+    d->gl.BindBuffer(GL_ARRAY_BUFFER, d->vbo);
+    for (int at = 0; at < n;) {
+        int k = n - at < MAXV / 3 * 3 ? n - at : MAXV / 3 * 3;
+        for (int i = 0; i < k; i++) {
+            float *v = &d->v[(size_t)i * VFLOATS];
+            memset(v, 0, sizeof(float) * VFLOATS);
+            put_paint(v, t[at + i].x, t[at + i].y, p->r, p->g, p->b, p->a, &p->grad);
+            v[8] = 7; v[9] = p->gray;
+            v[14] = t[at + i].cov;
+        }
+        d->gl.BufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(sizeof(float) * (size_t)k * VFLOATS), d->v);
+        d->gl.DrawArrays(GL_TRIANGLES, 0, k);
+        at += k;
+    }
+}
+
+/* see hxu_path_draw. The stencil's low 7 bits count the winding; the top bit
+   marks a pixel the soft edge has drawn. */
+static void g_path(hxu *ui, const hxu_path_draw *p) {
+    gd *d = GD(ui);
+    flush(d);
+    int st = (p->nfill || p->once) && stencil_ready(d);
+    if (p->nfill && !st) {
+        if (!d->warned++) fprintf(stderr, "hxui gles2: no stencil buffer: filled paths are left out\n");
+        return;
+    }
+    if (!st) { tris(d, p->edge, p->nedge, p); return; }
+    d->gl.Enable(GL_STENCIL_TEST);
+    if (p->nfill) {
+        /* 1. the winding, as px counts it (the shoelace sign). The window's y points up and
+           a target's (drawn upside down) down, so which of those is GL's front differs */
+        d->gl.ColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        d->gl.StencilMask(0x7F);
+        d->gl.StencilFunc(GL_ALWAYS, 0, 0xFF);
+        int up = d->frame.flip;                            /* px's positive triangles are GL's front */
+        if (p->evenodd) d->gl.StencilOp(GL_KEEP, GL_KEEP, GL_INVERT);
+        else {
+            d->gl.StencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, up ? GL_INCR_WRAP : GL_DECR_WRAP);
+            d->gl.StencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, up ? GL_DECR_WRAP : GL_INCR_WRAP);
+        }
+        tris(d, p->fill, p->nfill, p);
+        d->gl.ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        /* 2. the soft edge outside: 0.5 - how far, each pixel once (the top bit) */
+        d->gl.StencilMask(0x80);
+        d->gl.StencilFunc(GL_EQUAL, 0, 0xFF);
+        d->gl.StencilOp(GL_KEEP, GL_KEEP, GL_INVERT);
+        d->gl.Uniform2f(d->u_band, 0.5f, -1.0f);
+        tris(d, p->edge, p->nedge, p);
+        tris(d, p->edge2, p->nedge2, p);
+        /* 3. inside, where the outline is a boundary: 0.5 + how far, then cleared */
+        d->gl.StencilMask(0xFF);
+        d->gl.StencilOp(GL_KEEP, GL_KEEP, GL_ZERO);
+        d->gl.Uniform2f(d->u_band, 0.5f, 1.0f);
+        d->gl.StencilFunc(GL_EQUAL, 0x7F, 0xFF);                       /* -1, or odd */
+        tris(d, p->edge, p->nedge, p);
+        d->gl.StencilFunc(GL_EQUAL, p->evenodd ? 0x7F : 0x01, 0xFF);    /* +1, or odd */
+        tris(d, p->edge2, p->nedge2, p);
+        d->gl.Uniform2f(d->u_band, 0.0f, 1.0f);
+        /* 4. the rest of the inside, and every bit cleared */
+        d->gl.StencilFunc(GL_NOTEQUAL, 0, 0x7F);
+        d->gl.StencilOp(GL_ZERO, GL_ZERO, GL_ZERO);
+        const hxu_vtx cover[6] = { { p->x0, p->y0, 1 }, { p->x1, p->y0, 1 }, { p->x1, p->y1, 1 },
+                                   { p->x0, p->y0, 1 }, { p->x1, p->y1, 1 }, { p->x0, p->y1, 1 } };
+        tris(d, cover, 6, p);
+    } else {
+        /* each pixel once: the solid middle, then the soft edges left, then the stencil cleared */
+        d->gl.StencilMask(0xFF);
+        d->gl.StencilFunc(GL_EQUAL, 0, 0xFF);
+        d->gl.StencilOp(GL_KEEP, GL_KEEP, GL_INCR);
+        d->gl.Uniform1f(d->u_cut, 0.996f);
+        tris(d, p->edge, p->nedge, p);
+        d->gl.Uniform1f(d->u_cut, 0.0f);
+        tris(d, p->edge, p->nedge, p);
+        d->gl.ColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        d->gl.StencilFunc(GL_ALWAYS, 0, 0xFF);
+        d->gl.StencilOp(GL_ZERO, GL_ZERO, GL_ZERO);
+        tris(d, p->edge, p->nedge, p);
+        d->gl.ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    }
+    d->gl.StencilMask(0xFF);
+    d->gl.Disable(GL_STENCIL_TEST);
 }
 
 static void *g_target_new(hxu *ui, int w, int h);
@@ -226,20 +424,23 @@ static void g_begin(hxu *ui, int w, int h, hxu_color c) {
     gd *d = GD(ui);
     d->depth = 0;
     GLuint fbo = 0;
+    gtarget *tg = NULL;
     if (d->offscreen) {                         /* the frame goes to a texture, for a platform to read back */
         gtarget *t = d->screen_t;
         if (t && (t->t.w != w || t->t.h != h)) { g_target_free(ui, t); t = d->screen_t = NULL; }
         if (!t) t = d->screen_t = g_target_new(ui, w, h);
-        if (t) fbo = t->fbo;
+        if (t) { fbo = t->fbo; tg = t; }
     }
-    d->frame = (gframe){ fbo, w, h, 0 };       /* drawn the right way up, like a window */
+    d->frame = (gframe){ fbo, w, h, 0, tg };   /* drawn the right way up, like a window */
     d->gl.UseProgram(d->prog);
     use_frame(d);
     d->gl.Disable(GL_SCISSOR_TEST);
+    d->sc_on = 0;
     float a = (float)(c >> 24) / 255.0f;
     d->gl.ClearColor((float)((c >> 16) & 255) / 255.0f * a, (float)((c >> 8) & 255) / 255.0f * a,
                      (float)(c & 255) / 255.0f * a, a);
-    d->gl.Clear(GL_COLOR_BUFFER_BIT);
+    d->gl.ClearStencil(0);
+    d->gl.Clear(GL_COLOR_BUFFER_BIT | ((tg ? tg->rb != 0 : d->win_stencil) ? GL_STENCIL_BUFFER_BIT : 0));
 }
 
 static void g_end(hxu *ui) { flush(GD(ui)); }
@@ -316,6 +517,13 @@ static void g_image_free(hxu *ui, void *p) {
         d->gl.DeleteTextures(1, &t->u);
         d->gl.DeleteTextures(1, &t->v);
     }
+    if (t->gy) {
+        if (d->cur_tex == t->gy) d->cur_tex = d->white;
+        if (d->cur_u == t->guv) d->cur_u = 0;
+        d->gl.DeleteTextures(1, &t->gy);
+        d->gl.DeleteTextures(1, &t->guv);
+    }
+    if (t->pic && t->pic->release) t->pic->release(t->pic);
     d->gl.DeleteTextures(1, &t->tex);
     HXU_FREE(t);
 }
@@ -350,11 +558,55 @@ static void g_yuv_update(hxu *ui, void *img, const uint8_t *const pl[3], const i
     gtex *t = img;
     int cw = (t->w + 1) / 2, ch = (t->h + 1) / 2;
     flush(d);
+    if (t->gpu) {                                 /* back to planes from memory: let the GPU picture go */
+        t->gpu = 0;
+        if (t->pic && t->pic->release) t->pic->release(t->pic);
+        t->pic = NULL;
+    }
     d->gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
     plane(d, t->tex, t->w, t->h, pl[0], stride[0]);
     plane(d, t->u, cw, ch, pl[1], stride[1]);
     plane(d, t->v, cw, ch, pl[2], stride[2]);
     d->gl.BindTexture(GL_TEXTURE_2D, d->cur_tex);
+}
+
+/* a texture with no storage yet: the platform points it at a GPU picture's plane */
+static GLuint empty_tex(gd *d) {
+    GLuint t;
+    d->gl.GenTextures(1, &t);
+    d->gl.BindTexture(GL_TEXTURE_2D, t);
+    d->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    d->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    d->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    d->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    return t;
+}
+
+/* a GPU picture: its planes imported by the platform into two textures of
+   our own (nothing copied); the last one is let go once this one is in */
+static int g_yuv_gpu(hxu *ui, void *img, hxu_gpu_picture *p) {
+    gd *d = GD(ui);
+    gtex *t = img;
+    flush(d);                                     /* quads so far still show the last picture */
+    if (!t->gy) { t->gy = empty_tex(d); t->guv = empty_tex(d); }
+    int ok = p->nplanes == 2 && p->width > 0 && p->height > 0;
+    d->gl.BindTexture(GL_TEXTURE_2D, t->gy);
+    ok = ok && ui->plat->gpu_bind(ui, p, 0, p->width, p->height) == 0;
+    d->gl.BindTexture(GL_TEXTURE_2D, t->guv);
+    ok = ok && ui->plat->gpu_bind(ui, p, 1, (p->width + 1) / 2, (p->height + 1) / 2) == 0;
+    d->gl.BindTexture(GL_TEXTURE_2D, d->cur_tex);
+    d->cur_u = (GLuint)-1;                        /* the textures changed under any binding */
+    if (t->pic && t->pic->release) t->pic->release(t->pic);
+    t->pic = NULL;
+    if (!ok) {                                    /* half in, maybe: show the planes from memory instead */
+        t->gpu = 0;
+        if (p->release) p->release(p);
+        return -1;
+    }
+    t->pic = p;
+    t->gpu = 1;
+    t->gcs = p->colorspace | (p->plane[0].fourcc == 0x20363152u ? DEEP16 : 0);   /* DRM_FORMAT_R16 */
+    return 0;
 }
 
 static void *g_target_new(hxu *ui, int w, int h) {
@@ -383,6 +635,7 @@ static void g_target_free(hxu *ui, void *p) {
     gtarget *t = p;
     flush(d);
     if (d->cur_tex == t->t.tex) d->cur_tex = d->white;
+    if (t->rb) d->gl.DeleteRenderbuffers(1, &t->rb);
     d->gl.DeleteFramebuffers(1, &t->fbo);
     d->gl.DeleteTextures(1, &t->t.tex);
     HXU_FREE(t);
@@ -393,12 +646,14 @@ static void g_target_begin(hxu *ui, void *p) {
     gtarget *t = p;
     flush(d);
     d->stack[d->depth++ & 15] = d->frame;
-    d->frame = (gframe){ t->fbo, t->t.w, t->t.h, 1 };
+    d->frame = (gframe){ t->fbo, t->t.w, t->t.h, 1, t };
     if (d->cur_tex == t->t.tex) { d->gl.BindTexture(GL_TEXTURE_2D, d->white); d->cur_tex = d->white; }
     use_frame(d);
     d->gl.Disable(GL_SCISSOR_TEST);
+    d->sc_on = 0;
     d->gl.ClearColor(0, 0, 0, 0);
-    d->gl.Clear(GL_COLOR_BUFFER_BIT);
+    d->gl.ClearStencil(0);
+    d->gl.Clear(GL_COLOR_BUFFER_BIT | (t->rb ? GL_STENCIL_BUFFER_BIT : 0));
 }
 
 static void g_target_end(hxu *ui) {
@@ -454,7 +709,8 @@ static int g_read(hxu *ui, uint32_t *argb) {
 const hxu_gfx hxu_gles2 = {
     "gles2", g_begin, g_end, g_quad, g_scissor, g_image_new, g_image_free,
     g_target_new, g_target_free, g_target_begin, g_target_end, g_target_image, g_read,
-    g_mask_new, g_mask_update, g_image_free, g_flush, g_image_update, g_yuv_new, g_yuv_update
+    g_mask_new, g_mask_update, g_image_free, g_flush, g_image_update, g_yuv_new, g_yuv_update, g_yuv_gpu,
+    g_path
 };
 
 /* ---- setting up ------------------------------------------------------------------ */
@@ -472,8 +728,8 @@ int hxu_gles2_init(hxu *ui, void *(*getproc)(const char *)) {
     d->prog = d->gl.CreateProgram();
     d->gl.AttachShader(d->prog, vs);
     d->gl.AttachShader(d->prog, fs);
-    static const char *names[] = { "a_pos", "a_local", "a_half", "a_params", "a_color", "a_uv" };
-    for (GLuint i = 0; i < 6; i++) d->gl.BindAttribLocation(d->prog, i, names[i]);
+    static const char *names[] = { "a_pos", "a_geo", "a_params", "a_color", "a_uv", "a_color2", "a_extra" };
+    for (GLuint i = 0; i < 7; i++) d->gl.BindAttribLocation(d->prog, i, names[i]);
     d->gl.LinkProgram(d->prog);
     d->gl.DeleteShader(vs);
     d->gl.DeleteShader(fs);
@@ -497,7 +753,14 @@ int hxu_gles2_init(hxu *ui, void *(*getproc)(const char *)) {
     d->u_yuv[0] = d->gl.GetUniformLocation(d->prog, "u_yuv[0]");
     d->u_yuv[1] = d->gl.GetUniformLocation(d->prog, "u_yuv[1]");
     d->u_yuv[2] = d->gl.GetUniformLocation(d->prog, "u_yuv[2]");
+    d->u_cut = d->gl.GetUniformLocation(d->prog, "u_cut");
+    d->gl.Uniform1f(d->u_cut, 0.0f);
+    d->u_band = d->gl.GetUniformLocation(d->prog, "u_band");
+    d->gl.Uniform2f(d->u_band, 0.0f, 1.0f);
     d->cur_cs = -1;
+    GLint sb = 0;
+    d->gl.GetIntegerv(GL_STENCIL_BITS, &sb);
+    d->win_stencil = sb > 0;
 
     /* the index buffer never changes: two triangles a quad. Built, uploaded, freed. */
     uint16_t *idx = HXU_MALLOC(sizeof(uint16_t) * MAXQ * 6);
@@ -517,9 +780,10 @@ int hxu_gles2_init(hxu *ui, void *(*getproc)(const char *)) {
     d->gl.BufferData(GL_ARRAY_BUFFER, sizeof d->v, NULL, GL_STREAM_DRAW);
     const GLsizei stride = VFLOATS * sizeof(float);
     static const struct { GLuint a; GLint n; int off; } at[] = {
-        { A_POS, 2, 0 }, { A_LOCAL, 2, 2 }, { A_HALF, 2, 4 }, { A_PARAMS, 4, 6 }, { A_COLOR, 4, 10 }, { A_UV, 2, 14 }
+        { A_POS, 2, 0 }, { A_GEO, 4, 2 }, { A_PARAMS, 4, 6 }, { A_COLOR, 4, 10 }, { A_UV, 2, 14 },
+        { A_COLOR2, 4, 16 }, { A_EXTRA, 4, 20 }
     };
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 7; i++) {
         d->gl.EnableVertexAttribArray(at[i].a);
         d->gl.VertexAttribPointer(at[i].a, at[i].n, GL_FLOAT, GL_FALSE, stride, (const void *)(sizeof(float) * (size_t)at[i].off));
     }

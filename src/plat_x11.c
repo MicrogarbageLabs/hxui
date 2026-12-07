@@ -19,6 +19,7 @@
  * ============================================================ */
 #define _POSIX_C_SOURCE 200809L
 #include "hxu_internal.h"
+#include "hxu_dmabuf.h"
 #include "hxu_gl.h"
 
 #include <dlfcn.h>
@@ -152,6 +153,7 @@ typedef unsigned int EGLBoolean, EGLenum;
 #define EGL_BLUE_SIZE         0x3022
 #define EGL_GREEN_SIZE        0x3023
 #define EGL_RED_SIZE          0x3024
+#define EGL_STENCIL_SIZE      0x3026
 #define EGL_SURFACE_TYPE      0x3033
 #define EGL_NATIVE_VISUAL_ID  0x302E
 #define EGL_NONE              0x3038
@@ -180,6 +182,7 @@ typedef unsigned int EGLBoolean, EGLenum;
     F(EGLBoolean, eglTerminate, (EGLDisplay)) \
     F(EGLint, eglGetError, (void)) \
     F(void *, eglGetProcAddress, (const char *)) \
+    F(const char *, eglQueryString, (EGLDisplay, EGLint)) \
     F(EGLContext, eglGetCurrentContext, (void))
 
 static struct {
@@ -237,6 +240,7 @@ typedef struct {
     EGLDisplay      edpy;
     EGLSurface      esurf;
     EGLContext      ectx;
+    hxu_dmabuf      dmabuf;                 /* GPU pictures in */
     int             wake[2];
     pthread_mutex_t mtx;
     int             last_x_root, last_y_root, last_button;
@@ -270,12 +274,15 @@ static int egl_up(hxu *ui) {
     const char *api = getenv("HXU_GL");
     desktop_gl = api && !strcmp(api, "desktop");
     L.eglBindAPI(desktop_gl ? EGL_OPENGL_API : EGL_OPENGL_ES_API);
-    const EGLint want[] = { EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, x->transparent ? 8 : 0,
-                            EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
-                            EGL_RENDERABLE_TYPE, desktop_gl ? EGL_OPENGL_BIT : EGL_OPENGL_ES2_BIT, EGL_NONE };
     EGLConfig cfgs[64], pick = NULL;
     EGLint n = 0;
-    if (!L.eglChooseConfig(x->edpy, want, cfgs, 64, &n) || n < 1) { fprintf(stderr, "hxui x11: no EGL config\n"); return -1; }
+    for (int st = 8; st >= 0 && n < 1; st -= 8) {        /* a stencil for paths, if there is one */
+        const EGLint want[] = { EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, x->transparent ? 8 : 0,
+                                EGL_STENCIL_SIZE, st, EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+                                EGL_RENDERABLE_TYPE, desktop_gl ? EGL_OPENGL_BIT : EGL_OPENGL_ES2_BIT, EGL_NONE };
+        if (!L.eglChooseConfig(x->edpy, want, cfgs, 64, &n)) n = 0;
+    }
+    if (n < 1) { fprintf(stderr, "hxui x11: no EGL config\n"); return -1; }
     /* the one that matches the window's visual */
     VisualID vid = x->vid;
     for (EGLint i = 0; i < n && !pick; i++) {
@@ -627,7 +634,16 @@ static uint64_t p_now(void) {
     return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
 }
 
+/* GPU pictures (hxu_dmabuf.h) */
+static int p_gpu_types(hxu *ui) {
+    hxu_dmabuf_init(&XD(ui)->dmabuf, XD(ui)->edpy, (const char *(*)(void *, int))L.eglQueryString, getproc);
+    return XD(ui)->dmabuf.ok ? HXU_GPU_DMABUF : 0;
+}
+static int p_gpu_bind(hxu *ui, const hxu_gpu_picture *pic, int plane, int w, int h) {
+    return p_gpu_types(ui) ? hxu_dmabuf_bind(&XD(ui)->dmabuf, XD(ui)->edpy, pic, plane, w, h) : -1;
+}
+
 const hxu_plat hxu_platform = {
     "x11", p_open, p_close, p_pump, p_wait, p_wake, p_present, p_title, p_begin_move, p_begin_resize,
-    p_lock, p_unlock, p_self, p_now, p_handle
+    p_lock, p_unlock, p_self, p_now, p_handle, p_gpu_types, p_gpu_bind
 };

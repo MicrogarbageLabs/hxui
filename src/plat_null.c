@@ -42,6 +42,28 @@ static void g_begin(hxu *ui, int w, int h, hxu_color c) { (void)w; (void)h; (voi
 static void g_end(hxu *ui) { logq(ui, HXU_NULL_END, NULL, NULL); }
 static void g_quad(hxu *ui, const hxu_quad *q) { logq(ui, HXU_NULL_QUAD, q, NULL); }
 static void g_scissor(hxu *ui, const int *r) { logq(ui, HXU_NULL_SCISSOR, NULL, r); }
+static void g_path(hxu *ui, const hxu_path_draw *p) {
+    hxu_null_log *L = &ND(ui)->log;
+    if (L->path_fn) L->path_fn(p, L->path_ctx);
+    hxu_quad q;
+    memset(&q, 0, sizeof q);
+    q.x0 = q.y0 = 1e30f; q.x1 = q.y1 = -1e30f;
+    for (int k = 0; k < 2; k++) {
+        const hxu_vtx *v = k ? p->edge : p->fill;
+        for (int i = 0, n = k ? p->nedge : p->nfill; i < n; i++) {
+            if (v[i].x < q.x0) q.x0 = v[i].x;
+            if (v[i].x > q.x1) q.x1 = v[i].x;
+            if (v[i].y < q.y0) q.y0 = v[i].y;
+            if (v[i].y > q.y1) q.y1 = v[i].y;
+        }
+    }
+    q.r = p->r; q.g = p->g; q.b = p->b; q.a = p->a; q.gray = p->gray; q.grad = p->grad;
+    logq(ui, HXU_NULL_PATH, &q, NULL);
+    if (L->n && L->e[L->n - 1].kind == HXU_NULL_PATH) {
+        hxu_null_entry *e = &L->e[L->n - 1];
+        e->nfill = p->nfill; e->nedge = p->nedge; e->evenodd = p->evenodd; e->once = p->once;
+    }
+}
 
 static void *g_image_new(hxu *ui, int w, int h, const uint32_t *argb) {
     (void)ui; (void)argb;
@@ -95,7 +117,7 @@ static void g_flush(hxu *ui) { (void)ui; }
 static const hxu_gfx null_gfx = {
     "null", g_begin, g_end, g_quad, g_scissor, g_image_new, g_image_free,
     g_target_new, g_target_free, g_target_begin, g_target_end, g_target_image, NULL,
-    g_mask_new, g_mask_update, g_mask_free, g_flush, g_image_update, g_yuv_new, g_yuv_update
+    g_mask_new, g_mask_update, g_mask_free, g_flush, g_image_update, g_yuv_new, g_yuv_update, NULL, g_path
 };
 
 static int p_open(hxu *ui, const hxu_desc *d) {
@@ -133,7 +155,7 @@ static uint64_t p_now(void) {
 
 const hxu_plat hxu_platform = {
     "null", p_open, p_close, p_pump, p_wait, p_wake, p_present, NULL, NULL, NULL,
-    p_lock, p_unlock, p_self, p_now, NULL
+    p_lock, p_unlock, p_self, p_now, NULL, NULL, NULL
 };
 
 hxu_null_log *hxu_null_log_of(hxu *ui) { return &ND(ui)->log; }

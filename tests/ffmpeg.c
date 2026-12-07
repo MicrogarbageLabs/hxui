@@ -14,6 +14,14 @@
 static int fails, checks;
 #define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
+/* the adapter hands GPU pictures to hxu_media, which this test leaves out: it never asks for them */
+void hxu_media_emit_gpu(void *ctx, hxu_gpu_picture *p, int64_t pts) {
+    (void)ctx; (void)pts;
+    fails++;
+    printf("FAIL: a GPU picture, unasked\n");
+    if (p->release) p->release(p);
+}
+
 static int64_t beeps[16], flashes[16];
 static int nb, nf;
 static int64_t apos = -1;          /* the time of the next sample, us */

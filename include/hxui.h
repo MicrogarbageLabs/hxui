@@ -274,6 +274,67 @@ void hxu_draw_image(hxu_canvas *c, hxu_image *img, hxu_rect r, hxu_color tint);
 void hxu_draw_image_part(hxu_canvas *c, hxu_image *img, hxu_rect r, int sx, int sy, int sw, int sh, hxu_color tint);
 hxu_surface *hxu_canvas_surface(const hxu_canvas *c);
 
+/* ---- shapes, paths and gradients -------------------------------------------
+ * All drawn by the GPU, anti-aliased. Lines, ellipses, arcs and shadows are
+ * one quad each, worked out per pixel in the shader; paths are flattened
+ * and turned into triangles on the CPU (scaled to the screen, so curves
+ * stay smooth at any size) and filled through the stencil buffer. Angles
+ * are radians, clockwise from 3 o'clock (y points down). */
+enum { HXU_CAP_BUTT, HXU_CAP_ROUND, HXU_CAP_SQUARE };
+enum { HXU_JOIN_MITER, HXU_JOIN_ROUND, HXU_JOIN_BEVEL };
+
+void hxu_line(hxu_canvas *c, hxu_unit x0, hxu_unit y0, hxu_unit x1, hxu_unit y1, hxu_unit width, int cap, hxu_color color);
+/* the ellipse in r (a circle when r is square); stroked: its outline, inside r */
+void hxu_fill_ellipse(hxu_canvas *c, hxu_rect r, hxu_color color);
+void hxu_stroke_ellipse(hxu_canvas *c, hxu_rect r, hxu_unit width, hxu_color color);
+/* part of the circle about (cx, cy), radius r (the middle of the line):
+ * from angle a0, `sweep` on (negative: anticlockwise). Progress rings, dials. */
+void hxu_arc(hxu_canvas *c, hxu_unit cx, hxu_unit cy, hxu_unit r, float a0, float sweep,
+             hxu_unit width, int cap, hxu_color color);
+/* a soft shadow of the rounded rectangle r: fading over `blur`, half of it
+ * outside r. Draw it before the shape, offset as the light falls. */
+void hxu_shadow(hxu_canvas *c, hxu_rect r, hxu_unit radius, hxu_unit blur, hxu_color color);
+
+/* Gradients: while one is set, every shape, path and text on the canvas
+ * takes its colour from it, multiplied by the colour each is drawn with
+ * (white: the gradient as it is). Images are left alone. NULL stops; the
+ * canvas only keeps the pointer. Points are local units. */
+enum { HXU_LINEAR = 1, HXU_RADIAL = 2 };
+typedef struct {
+    int       kind;          /* HXU_LINEAR: `from` at (x0, y0) to `to` at (x1, y1); HXU_RADIAL: centre (x0, y0), radius r */
+    hxu_unit  x0, y0, x1, y1, r;
+    hxu_color from, to;
+} hxu_gradient;
+void hxu_canvas_gradient(hxu_canvas *c, const hxu_gradient *g);
+
+/* Turn what's drawn next by `angle` about (x, y) and scale it by `scale`
+ * (1 = as it is), on top of any turn already set; hxu_canvas_unturn goes
+ * back to none. Everything turns, text and images included. Clipping
+ * stays the surface's rectangle. For spinners, dials and animation. */
+void hxu_canvas_turn(hxu_canvas *c, hxu_unit x, hxu_unit y, float angle, float scale);
+void hxu_canvas_unturn(hxu_canvas *c);
+
+/* Paths: outlines of lines and curves, filled or stroked. Build one once
+ * and draw it every frame, or reset and rebuild it. */
+typedef struct hxu_path hxu_path;
+enum { HXU_NONZERO, HXU_EVENODD };     /* which parts of overlapping outlines are inside */
+hxu_path *hxu_path_new(void);
+void      hxu_path_free(hxu_path *p);
+void      hxu_path_reset(hxu_path *p);
+void      hxu_path_move(hxu_path *p, hxu_unit x, hxu_unit y);               /* starts an outline */
+void      hxu_path_line(hxu_path *p, hxu_unit x, hxu_unit y);
+void      hxu_path_quad(hxu_path *p, hxu_unit cx, hxu_unit cy, hxu_unit x, hxu_unit y);
+void      hxu_path_cubic(hxu_path *p, hxu_unit c1x, hxu_unit c1y, hxu_unit c2x, hxu_unit c2y, hxu_unit x, hxu_unit y);
+/* an arc of the circle about (cx, cy): a line to its start, unless the outline is new */
+void      hxu_path_arc(hxu_path *p, hxu_unit cx, hxu_unit cy, hxu_unit r, float a0, float sweep);
+void      hxu_path_close(hxu_path *p);                                      /* back to the outline's start */
+void      hxu_path_rect(hxu_path *p, hxu_rect r, hxu_unit radius);          /* a closed outline of its own */
+void      hxu_path_ellipse(hxu_path *p, hxu_rect r);
+void hxu_fill_path(hxu_canvas *c, const hxu_path *p, int rule, hxu_color color);
+/* miter joins longer than miter_limit x width are beveled (0: 4) */
+void hxu_stroke_path(hxu_canvas *c, const hxu_path *p, hxu_unit width, int cap, int join, float miter_limit,
+                     hxu_color color);
+
 hxu_image *hxu_image_new(hxu *ui, int w, int h, const uint32_t *argb);   /* 0xAARRGGBB rows; NULL = transparent */
 void       hxu_image_free(hxu_image *img);
 /* New pixels for part of an image, straight to the GPU with no conversion:
@@ -291,6 +352,36 @@ enum { HXU_YUV_BT601 = 0, HXU_YUV_BT709 = 1,   /* the matrix: SD video, HD video
 hxu_image *hxu_image_new_yuv(hxu *ui, int w, int h, int colorspace);   /* starts black */
 int        hxu_image_update_yuv(hxu_image *img, const uint8_t *y, int y_stride,
                                 const uint8_t *u, int u_stride, const uint8_t *v, int v_stride);
+
+/* Pictures that stay on the GPU (zero-copy video): a hardware decoder's
+ * output, shown in a YUV image with nothing copied. A picture is two
+ * planes, Y and then U and V interleaved at half the width and height
+ * (NV12, or P010 for 10-bit), each a Linux DMA-BUF. The image holds the
+ * picture until the next one replaces it or the image is freed, then calls
+ * release (on the owner thread) so the decoder can use its memory again.
+ * hxu_gpu_pictures says which kinds the window can take: 0 on Windows for
+ * now, or when EGL can't import DMA-BUFs. */
+enum { HXU_GPU_DMABUF = 1 };
+typedef struct hxu_gpu_picture {
+    int   type;                     /* HXU_GPU_DMABUF */
+    int   width, height;            /* the picture shown; the planes may be padded beyond it */
+    int   colorspace;               /* HXU_YUV_* */
+    int   nplanes;                  /* 2 */
+    struct {
+        int      fd;                /* DMA-BUF; the picture's owner closes it in release */
+        uint32_t fourcc;            /* DRM format: R8 then GR88, or R16 then GR1616 */
+        uint32_t offset, pitch;
+        uint64_t modifier;          /* DRM format modifier (tiling); ~0 = unknown */
+    } plane[2];
+    void (*release)(struct hxu_gpu_picture *p);
+    void *opaque;                   /* the owner's */
+} hxu_gpu_picture;
+
+int hxu_gpu_pictures(hxu *ui);      /* HXU_GPU_* bits */
+/* Owner thread. Shows p in img (from hxu_image_new_yuv) from now on; img
+ * takes p, and releases it even on failure (-1, the old picture stays). A
+ * later hxu_image_update_yuv goes back to planes from memory. */
+int hxu_image_update_gpu(hxu_image *img, hxu_gpu_picture *p);
 
 /* ---- text ---------------------------------------------------------------------
  * TrueType / OpenType (glyf outlines) through stb_truetype. Sizes are em

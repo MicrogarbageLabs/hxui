@@ -4,13 +4,13 @@ A small GUI library in C11, built from two ideas: **surfaces** and **events**.
 
 A surface is a rectangle in a tree. Anchors place it, your callback draws it, and your handler gets its events, which are identified by name. There are no widgets and no fixed list of events: a button is a surface whose handler turns `pointer.down`/`pointer.up` into an event of your own, which bubbles up to whoever cares. Window frames are surfaces too.
 
-It draws with OpenGL ES 2.0, which also runs on a Raspberry Pi Zero's VideoCore IV and on Rockchip's Mali GPUs. On Windows the same renderer runs on desktop OpenGL 2.0 or later. It builds from source with no external headers. The whole engine, text included, is about 63 KB of code at `-Os`.
+It draws with OpenGL ES 2.0, which also runs on a Raspberry Pi Zero's VideoCore IV and on Rockchip's Mali GPUs. On Windows the same renderer runs on desktop OpenGL 2.0 or later. It builds from source with no external headers. The whole engine, text and paths included, is about 94 KB of code at `-Os` (with the X11 platform).
 
 ![the demo](docs/demo.png)
 
 ## Use
 
-Add `include/` to your include path and compile `src/hxu_core.c`, `src/hxu_record.c`, `src/hxu_text.c` and one platform, and link `-lm`:
+Add `include/` to your include path and compile `src/hxu_core.c`, `src/hxu_record.c`, `src/hxu_text.c`, `src/hxu_path.c` and one platform, and link `-lm`:
 
 | Platform | Files | Link |
 |---|---|---|
@@ -115,10 +115,27 @@ Other flags:
 
 ### Drawing
 
-- `hxu_fill`, `hxu_stroke` and `hxu_draw_image` draw in the surface's local units.
-- Shapes are anti-aliased rounded rectangles, computed exactly per pixel in the shader, and every quad goes into one batched draw call.
+Everything draws in the surface's local units, and all of it on the GPU, anti-aliased.
+
+- **Shapes from the shader**, one quad each, worked out per pixel and batched into one draw call:
+  - `hxu_fill` and `hxu_stroke`: rounded rectangles.
+  - `hxu_fill_ellipse` and `hxu_stroke_ellipse`.
+  - `hxu_line`, with butt, round or square caps.
+  - `hxu_arc`: part of a circle, for spinners, progress rings and dials.
+  - `hxu_shadow`: a soft rounded-rectangle shadow.
+- **Paths** (`hxu_path`): lines, quadratic and cubic curves, arcs, rectangles and ellipses, filled (non-zero or even-odd) or stroked (caps, miter/round/bevel joins). How they're drawn:
+  - **Flattening:** curves are flattened at the size they appear on screen, to within a quarter of a pixel.
+  - **Fills:** a single convex outline is a plain fan of triangles. Anything else (concave, self-crossing, holes) is filled through the stencil buffer, with a soft edge on both sides of every real boundary.
+  - **Strokes:** a translucent stroke covers each pixel once, so where it crosses itself it doesn't get darker.
+- **Gradients:** `hxu_canvas_gradient` sets a linear or radial gradient that every shape, path and piece of text takes its colour from until it's cleared.
+- **Turning:** `hxu_canvas_turn` rotates and scales whatever is drawn next about a point, text and images included.
+- `hxu_draw_image` draws images, and YUV and GPU video frames (see Audio and video).
 - `hxu_set_visual` moves, scales (about the center), fades and tints a surface on top of its layout, for animation.
 - `HXU_FRAME` sends a `frame` event every frame while it's set.
+
+`examples/vector.c` (`make vector`) shows them all, animated. On a Ryzen 3 2200G, redrawing every shape in it every frame costs:
+- 0.28 ms of CPU a frame, including the GL driver;
+- of which 0.04 ms is building the geometry: paths, layout and text.
 
 ### Text
 
@@ -250,7 +267,7 @@ Several windows can run in one program: each makes its GL context current as its
 ## Tests
 
 ```
-make test    # core and text: headless, under address + UB sanitizers; gl: the GPU, read back
+make test    # core, text, shapes: headless, under address + UB sanitizers; gl, shapes_gl: the GPU, read back
 make tsan    # the core's threading under ThreadSanitizer
 make demo    # builds the demo and runs its replay self-test
 ```
@@ -259,6 +276,8 @@ make demo    # builds the demo and runs its replay self-test
 |---|---|---|
 | `tests/core.c` | 53 checks | layout and resizing, DPI, dispatch order, custom events, graying, hidden, round hit tests, capture, focus, what gets drawn (gray, alpha, clipping), cache reuse, freeing a surface from its own handler, posts and the lock from 3 threads, record at 96 dpi and replay at 144 dpi, glides |
 | `tests/text.c` | 20 checks | measuring and linear scaling, carets through multi-byte UTF-8, bad bytes, a quad per visible glyph, cache hits, a 64-px atlas overflowing, fallback fonts and loops |
+| `tests/shapes.c` | 51 checks | every path case below, tessellated and rasterised in software with the GPU's own stencil steps, against the ideal coverage (8 x 8 samples a pixel): total ink within 1%, no pixel off by half; the stencil left clear |
+| `tests/shapes_gl.c` | 56 checks | 28 cases drawn by the GPU and read back against their ideal coverage. Paths: a circle, rings by both rules with the hole either way round, a pentagram by both rules, a concave arrow, a cubic blob, strokes with round and with miter joins, a closed frame, a translucent stroke over itself, a hairline, a turned path, a radial gradient, and fills in a cached surface (a stencil in a render target). Shader shapes: lines with each cap, an ellipse, a circle outline, arcs (butt, round, anticlockwise, over half), a turned rectangle, a linear gradient, a shadow. Also run on desktop GL, KMS and Windows (Wine) |
 | `tests/gl.c` | 35 checks | real GPU output, read back: fill colors and exact edges, rounded corners and their anti-aliasing, strokes, clipping, gray, alpha, images and partial updates, YUV (BT.601 red, green, blue and white; BT.709 full range; grayed), text stems and their anti-aliased edges, grayed text, cached = uncached pixel for pixel, 192 dpi |
 | `tests/media.c` | 54 checks | hxu_media with a made-up decoder on hxmix's timer output: pictures never early and at most a frame late, the clock never backwards, four players at once (one without a lane), video alone, sound alone, closing mid-play, a decoder error; pausing (the clock holds, resumes where it stopped), seeking forward, after the end and while paused, 25 seeks in a burst, seeking video alone, with a decoder slow after seeks to check the sound waits for the picture; clean under TSan |
 | `tests/audio.c` | 20 checks | hxu_audio on hxmix's timer output: init and a second init refused, a WAV that plays and ends, a broken one refused, a packed one that plays after its WAV is scribbled over and freed, a player taking the UI's mixer by default (and a silent one on wall time), close and init again, `hxu_close` stopping it mid-play; no leaks, and clean under TSan |

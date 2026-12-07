@@ -21,9 +21,21 @@
 #endif
 
 /* ---- the renderer ----------------------------------------------------------
- * One primitive: an axis-aligned quad in target pixels, either an
- * anti-aliased rounded rectangle (filled, or stroked if stroke > 0) or an
- * image. Colours are premultiplied. gray 0..1 desaturates and dims. */
+ * Two primitives. A quad: a rectangle in target pixels, turned about its
+ * centre by (cs, sn), holding either a shape the shader draws as a signed
+ * distance field, anti-aliased (a rounded rectangle, filled or stroked; an
+ * ellipse; an arc) or an image. And a path: triangles the core has
+ * tessellated, filled through the stencil buffer when they overlap.
+ * Colours are premultiplied; gray 0..1 desaturates and dims. */
+enum { HXU_SHAPE_RECT, HXU_SHAPE_ELLIPSE, HXU_SHAPE_ARC };
+
+/* a gradient over a shape's colour: from (r, g, b, a) to (r2, g2, b2, a2) */
+typedef struct {
+    int   kind;              /* 0 none, HXU_LINEAR: (x0, y0) to (x1, y1); HXU_RADIAL: centre (x0, y0), radius x1 */
+    float x0, y0, x1, y1;    /* target px */
+    float r2, g2, b2, a2;    /* premultiplied */
+} hxu_grad;
+
 typedef struct {
     float x0, y0, x1, y1;
     float radius, stroke;
@@ -32,7 +44,41 @@ typedef struct {
     void *img;               /* NULL: the shape */
     int   mask;              /* img is a coverage mask (text): colour * coverage */
     float u0, v0, u1, v1;
+    /* zero for a plain rounded rectangle */
+    int   shape;             /* HXU_SHAPE_*. ELLIPSE fills the rect (stroke as for RECT) */
+    float cs, sn;            /* turned by this cos, sin about the centre; 0, 0 = not turned */
+    float feather;           /* the edge's soft width, px (shadows); 0 = 1 px of anti-aliasing */
+    float arc_r, arc_w, arc_s, arc_c;   /* ARC: radius, half the width, sin and cos of half the sweep */
+    int   arc_round;         /* ARC: round caps */
+    hxu_grad grad;
 } hxu_quad;
+
+/* a point of a path's triangles, in target px, with its coverage (anti-aliasing) */
+typedef struct { float x, y, cov; } hxu_vtx;
+
+/* A path's triangles. Without fill: edge is the shape, its coverage as given.
+ * With fill: the stencil fill.
+ *  1. fill's triangles count the winding into the stencil (non-zero: +1
+ *     for one way round, -1 the other; even-odd: flips).
+ *  2. edge and edge2 are the soft edge's two halves, either side of the
+ *     outline: edge on the side normal() points to (for the edge a to b,
+ *     (b.y - a.y, a.x - b.x)), edge2 on the other. Their coverage is how
+ *     far from the outline, 0 to 0.5. Pixels outside get 0.5 - that; pixels
+ *     inside get 0.5 + that only where the outline is a boundary, that is,
+ *     where the winding there is -1 (edge) or +1 (edge2) in px's own
+ *     orientation (the shoelace sum), so the other side is 0. Each pixel
+ *     once.
+ *  3. the bounds, over what's left inside. */
+typedef struct {
+    const hxu_vtx *fill;  int nfill;  /* triangles setting the stencil (the winding); 0: none */
+    const hxu_vtx *edge;  int nedge;  /* triangles drawn: the whole shape, or (with fill) the soft edge, one side */
+    const hxu_vtx *edge2; int nedge2; /* with fill: the soft edge's other side */
+    float x0, y0, x1, y1;             /* with fill: the bounds, covered where the stencil is set */
+    int   evenodd;                    /* with fill: the even-odd rule, else non-zero */
+    int   once;                       /* without fill: each pixel drawn once (a translucent stroke over itself) */
+    float r, g, b, a, gray;           /* premultiplied */
+    hxu_grad grad;
+} hxu_path_draw;
 
 typedef struct hxu_gfx {
     const char *name;
@@ -58,6 +104,10 @@ typedef struct hxu_gfx {
     /* YUV 4:2:0 images (HXU_YUV_*), drawn as images: converted in the shader */
     void *(*yuv_new)(hxu *ui, int w, int h, int colorspace);
     void  (*yuv_update)(hxu *ui, void *img, const uint8_t *const planes[3], const int strides[3]);
+    /* a GPU picture into a YUV image (it takes p, and releases it even on failure); may be NULL */
+    int   (*yuv_gpu)(hxu *ui, void *img, hxu_gpu_picture *p);
+    /* a path's triangles (hxu_path.c); may be NULL */
+    void  (*path)(hxu *ui, const hxu_path_draw *p);
 } hxu_gfx;
 
 /* ---- the platform ------------------------------------------------------------ */
@@ -77,6 +127,10 @@ typedef struct hxu_plat {
     uintptr_t (*self)(void);                        /* the calling thread */
     uint64_t (*now_us)(void);
     uintptr_t (*handle)(hxu *ui);                   /* the native window (X Window, HWND); may be NULL */
+    /* GPU pictures: the HXU_GPU_* kinds it can import, and plane i of p into the
+       texture bound to GL_TEXTURE_2D (w x h texels); 0 ok. May be NULL. */
+    int      (*gpu_types)(hxu *ui);
+    int      (*gpu_bind)(hxu *ui, const hxu_gpu_picture *p, int plane, int w, int h);
 } hxu_plat;
 
 extern const hxu_plat hxu_platform;   /* the one compiled in */
@@ -115,6 +169,10 @@ struct hxu_canvas {
     float        alpha;
     hxu_color    tint;
     float        gray;
+    /* hxu_canvas_turn: local units through x' = ta*x - tb*y + tx, y' = tb*x + ta*y + ty first */
+    int          turned;
+    float        ta, tb, tx, ty;
+    const hxu_gradient *grad;   /* hxu_canvas_gradient */
 };
 
 typedef struct { void (*fn)(hxu *, void *); void *arg; } hxu_post_t;
@@ -157,6 +215,7 @@ struct hxu {
     hxu_rec        *rec;
     hxu_surface    *graveyard;     /* freed at the end of the frame */
     void           *text;          /* the glyph cache, hxu_text.c */
+    void           *paths;         /* tessellation scratch, hxu_path.c */
     void           *audio;         /* hxu_audio.c's, closed with the UI */
     void          (*audio_close)(hxu *ui);
 };
@@ -182,6 +241,15 @@ void hxu__rec_free(hxu *ui);
 
 /* text.c, for the core */
 void hxu__text_free(hxu *ui);
+
+/* core.c, for text.c and path.c */
+void hxu__paint(const hxu_canvas *c, hxu_color col, hxu_quad *q);              /* colour, gray, gradient */
+void hxu__to_px(const hxu_canvas *c, float x, float y, float *px, float *py);  /* local units to target px */
+void hxu__turn_quad(const hxu_canvas *c, hxu_quad *q);                          /* an unturned quad, turned */
+float hxu__scale(const hxu_canvas *c);                                          /* target px per local unit */
+
+/* path.c, for the core */
+void hxu__path_free(hxu *ui);
 
 /* small helpers without libc */
 size_t hxu__strlen(const char *s);

@@ -226,8 +226,38 @@ static void pack_sound(ff *f, const hxc_frame *fr, void *emit, void *ctx) {
     ((hxu_media_pcm_fn)emit)(ctx, pcm, fr->frames, us_pack(f, fr->pts));
 }
 
+/* a pack's GPU picture as hxui's */
+typedef struct { hxu_gpu_picture p; hxc_gpu *g; } gpu_pic;
+
+static void gpu_release(hxu_gpu_picture *p) {
+    gpu_pic *w = (gpu_pic *)p;
+    w->g->release(w->g);
+    free(w);
+}
+
 static void pack_picture(ff *f, const hxc_frame *fr, void *emit, void *ctx) {
     int64_t t = us_pack(f, fr->pts);
+    if (fr->gpu) {
+        gpu_pic *w = calloc(1, sizeof *w);
+        if (!w) { fr->gpu->release(fr->gpu); return; }
+        w->g = fr->gpu;
+        w->p.type = HXU_GPU_DMABUF;
+        w->p.width = fr->gpu->width;
+        w->p.height = fr->gpu->height;
+        w->p.colorspace = ((fr->gpu->color & 0xFF) == HXC_BT601 ? HXU_YUV_BT601 : HXU_YUV_BT709) |   /* BT.2020: near 709 */
+                          ((fr->gpu->color & HXC_FULL_RANGE) ? HXU_YUV_FULL_RANGE : 0);
+        w->p.nplanes = 2;
+        for (int i = 0; i < 2; i++) {
+            w->p.plane[i].fd = fr->gpu->plane[i].fd;
+            w->p.plane[i].fourcc = fr->gpu->plane[i].fourcc;
+            w->p.plane[i].offset = fr->gpu->plane[i].offset;
+            w->p.plane[i].pitch = fr->gpu->plane[i].pitch;
+            w->p.plane[i].modifier = fr->gpu->plane[i].modifier;
+        }
+        w->p.release = gpu_release;
+        hxu_media_emit_gpu(ctx, &w->p, t);
+        return;
+    }
     if (f->yuv && fr->width == f->w && fr->height == f->h) {
         ((hxu_media_pic_fn)emit)(ctx, fr->planes, fr->strides, t);
     } else {
@@ -313,13 +343,14 @@ static AVCodecContext *open_codec(AVStream *st, int threads) {
 }
 
 /* packs mode: the stream's decoder from the first pack packs.txt lists for its codec that opens it */
-static hxc_decoder *open_pack(AVStream *st, const char *dir, int threads, const hxc_pack_api **api) {
+static hxc_decoder *open_pack(AVStream *st, const char *dir, int threads, int gpu, const hxc_pack_api **api) {
     AVCodecParameters *par = st->codecpar;
     const char *name = avcodec_get_name(par->codec_id);
     char err[512];
     hxc_params p = { name, par->codec_type == AVMEDIA_TYPE_VIDEO ? HXC_VIDEO : HXC_AUDIO, par->extradata,
                      (size_t)(par->extradata_size > 0 ? par->extradata_size : 0), par->width, par->height,
-                     par->sample_rate, par->ch_layout.nb_channels, par->block_align, par->bits_per_coded_sample, threads };
+                     par->sample_rate, par->ch_layout.nb_channels, par->block_align, par->bits_per_coded_sample, threads,
+                     gpu };
     hxc_decoder *d = hxc_open(dir, &p, api, err, sizeof err);
     if (!d) fprintf(stderr, "hxu_ffmpeg: %s: %s\n", name, err);
     else if (getenv("HXU_VERBOSE")) fprintf(stderr, "hxu_ffmpeg: %s through pack %s (%s)\n", name, (*api)->name, (*api)->backend(d));
@@ -355,7 +386,7 @@ int hxu_ffmpeg_open(hxu_media_decoder *dec, const char *url, const hxu_ffmpeg_op
     if (!o->no_audio && (f->ai = av_find_best_stream(f->fmt, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0)) >= 0) {
         AVCodecParameters *par = f->fmt->streams[f->ai]->codecpar;
         if (o->packs) {
-            if ((f->ad = open_pack(f->fmt->streams[f->ai], o->packs, 1, &f->apk)) && par->sample_rate > 0) {
+            if ((f->ad = open_pack(f->fmt->streams[f->ai], o->packs, 1, 0, &f->apk)) && par->sample_rate > 0) {
                 f->ch = par->ch_layout.nb_channels >= 2 ? 2 : 1;
                 f->rate = par->sample_rate;
                 dec->info.rate = (uint32_t)f->rate;
@@ -381,7 +412,8 @@ int hxu_ffmpeg_open(hxu_media_decoder *dec, const char *url, const hxu_ffmpeg_op
     }
     if (!o->no_video && (f->vi = av_find_best_stream(f->fmt, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0)) >= 0 &&
         !(f->fmt->streams[f->vi]->disposition & AV_DISPOSITION_ATTACHED_PIC) &&
-        (o->packs ? !!(f->vd = open_pack(f->fmt->streams[f->vi], o->packs, o->threads, &f->vpk))
+        (o->packs ? !!(f->vd = open_pack(f->fmt->streams[f->vi], o->packs, o->threads,
+                                              (o->gpu & HXU_GPU_DMABUF) && !o->rgba ? HXC_GPU_DMABUF : 0, &f->vpk))
                   : !!(f->vc = open_codec(f->fmt->streams[f->vi], o->threads)))) {
         AVCodecParameters *par = f->fmt->streams[f->vi]->codecpar;
         int w = par->width, h = par->height;

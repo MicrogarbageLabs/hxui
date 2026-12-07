@@ -32,6 +32,7 @@
  * ============================================================ */
 #define _GNU_SOURCE
 #include "hxu_internal.h"
+#include "hxu_dmabuf.h"
 #include "hxu_gl.h"
 
 #include <dlfcn.h>
@@ -134,6 +135,7 @@ typedef unsigned int EGLBoolean, EGLenum;
 #define EGL_BLUE_SIZE         0x3022
 #define EGL_GREEN_SIZE        0x3023
 #define EGL_RED_SIZE          0x3024
+#define EGL_STENCIL_SIZE      0x3026
 #define EGL_SURFACE_TYPE      0x3033
 #define EGL_NATIVE_VISUAL_ID  0x302E
 #define EGL_NONE              0x3038
@@ -159,7 +161,8 @@ typedef unsigned int EGLBoolean, EGLenum;
     F(EGLBoolean, eglDestroyContext, (EGLDisplay, EGLContext)) \
     F(EGLBoolean, eglTerminate, (EGLDisplay)) \
     F(EGLint, eglGetError, (void)) \
-    F(void *, eglGetProcAddress, (const char *))
+    F(void *, eglGetProcAddress, (const char *)) \
+    F(const char *, eglQueryString, (EGLDisplay, EGLint))
 
 static struct {
     void *drm, *gbm, *egl, *gles;
@@ -221,6 +224,7 @@ typedef struct {
     struct gbm_bo      *front, *cursor;
     int              modeset, cursor_on;
     EGLDisplay       edpy;
+    hxu_dmabuf       dmabuf;          /* GPU pictures in */
     EGLSurface       esurf;
     EGLContext       ectx;
     indev            in[MAXIN];
@@ -580,14 +584,16 @@ static int egl_up(kd *k) {
     EGLint maj, min;
     if (!k->edpy || !L.eglInitialize(k->edpy, &maj, &min)) { fprintf(stderr, "hxui kms: no EGL display\n"); return -1; }
     L.eglBindAPI(EGL_OPENGL_ES_API);
-    const EGLint want[] = { EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
-                            EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE };
     EGLConfig cfgs[64], pick = NULL;
     EGLint n = 0;
-    if (!L.eglChooseConfig(k->edpy, want, cfgs, 64, &n) || n < 1) { fprintf(stderr, "hxui kms: no EGL config\n"); return -1; }
-    for (EGLint i = 0; i < n && !pick; i++) {          /* the one whose format is the GBM surface's */
-        EGLint v = 0;
-        if (L.eglGetConfigAttrib(k->edpy, cfgs[i], EGL_NATIVE_VISUAL_ID, &v) && (uint32_t)v == GBM_FORMAT_XRGB8888) pick = cfgs[i];
+    for (int st = 8; st >= 0 && !pick; st -= 8) {        /* a stencil for paths, if there is one */
+        const EGLint want[] = { EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_STENCIL_SIZE, st,
+                                EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE };
+        if (!L.eglChooseConfig(k->edpy, want, cfgs, 64, &n)) n = 0;
+        for (EGLint i = 0; i < n && !pick; i++) {      /* the one whose format is the GBM surface's */
+            EGLint v = 0;
+            if (L.eglGetConfigAttrib(k->edpy, cfgs[i], EGL_NATIVE_VISUAL_ID, &v) && (uint32_t)v == GBM_FORMAT_XRGB8888) pick = cfgs[i];
+        }
     }
     if (!pick) { fprintf(stderr, "hxui kms: no XRGB8888 EGL config\n"); return -1; }
     k->esurf = L.eglCreateWindowSurface(k->edpy, pick, k->gs, NULL);
@@ -760,7 +766,16 @@ static void p_lock(hxu *ui) { pthread_mutex_lock(&KD(ui)->mtx); }
 static void p_unlock(hxu *ui) { pthread_mutex_unlock(&KD(ui)->mtx); }
 static uintptr_t p_self(void) { return (uintptr_t)pthread_self(); }
 
+/* GPU pictures (hxu_dmabuf.h) */
+static int p_gpu_types(hxu *ui) {
+    hxu_dmabuf_init(&KD(ui)->dmabuf, KD(ui)->edpy, (const char *(*)(void *, int))L.eglQueryString, getproc);
+    return KD(ui)->dmabuf.ok ? HXU_GPU_DMABUF : 0;
+}
+static int p_gpu_bind(hxu *ui, const hxu_gpu_picture *pic, int plane, int w, int h) {
+    return p_gpu_types(ui) ? hxu_dmabuf_bind(&KD(ui)->dmabuf, KD(ui)->edpy, pic, plane, w, h) : -1;
+}
+
 const hxu_plat hxu_platform = {
     "kms", p_open, p_close, p_pump, p_wait, p_wake, p_present, NULL, NULL, NULL,
-    p_lock, p_unlock, p_self, now_us, NULL
+    p_lock, p_unlock, p_self, now_us, NULL, p_gpu_types, p_gpu_bind
 };

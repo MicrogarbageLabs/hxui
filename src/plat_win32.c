@@ -358,6 +358,7 @@ static int gl_up(wd *x) {
     pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
     pfd.iPixelType = PFD_TYPE_RGBA;
     pfd.cColorBits = 24;
+    pfd.cStencilBits = 8;                                    /* for paths */
     pfd.iLayerType = PFD_MAIN_PLANE;
     int pf = ChoosePixelFormat(x->dc, &pfd);
     if (!pf || !SetPixelFormat(x->dc, pf, &pfd)) { fprintf(stderr, "hxui win32: no pixel format\n"); return -1; }
@@ -577,5 +578,5 @@ static uint64_t p_now(void) {
 
 const hxu_plat hxu_platform = {
     "win32", p_open, p_close, p_pump, p_wait, p_wake, p_present, p_title, p_begin_move, p_begin_resize,
-    p_lock, p_unlock, p_self, p_now, p_handle
+    p_lock, p_unlock, p_self, p_now, p_handle, NULL, NULL   /* GPU pictures: not yet (D3D11 interop) */
 };

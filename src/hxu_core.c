@@ -5,6 +5,7 @@
  *  Public domain (CC0). No warranty.
  * ============================================================ */
 #include "hxu_internal.h"
+#include <math.h>
 
 #include <string.h>
 
@@ -553,30 +554,100 @@ static hxu_color mul_color(hxu_color a, hxu_color b) {
     return r;
 }
 
-static void premult(const hxu_canvas *c, hxu_color col, hxu_quad *q) {
+static void premul_rgba(const hxu_canvas *c, hxu_color col, float o[4]) {
     col = mul_color(col, c->tint);
     float a = (float)(col >> 24) / 255.0f * c->alpha;
-    q->r = (float)((col >> 16) & 255) / 255.0f * a;
-    q->g = (float)((col >> 8) & 255) / 255.0f * a;
-    q->b = (float)(col & 255) / 255.0f * a;
-    q->a = a;
+    o[0] = (float)((col >> 16) & 255) / 255.0f * a;
+    o[1] = (float)((col >> 8) & 255) / 255.0f * a;
+    o[2] = (float)(col & 255) / 255.0f * a;
+    o[3] = a;
+}
+
+float hxu__scale(const hxu_canvas *c) {
+    return c->turned ? c->sc * sqrtf(c->ta * c->ta + c->tb * c->tb) : c->sc;
+}
+
+void hxu__to_px(const hxu_canvas *c, float x, float y, float *px, float *py) {
+    if (c->turned) {
+        float tx = c->ta * x - c->tb * y + c->tx;
+        y = c->tb * x + c->ta * y + c->ty;
+        x = tx;
+    }
+    *px = c->ox + x * c->sc;
+    *py = c->oy + y * c->sc;
+}
+
+/* a quad built in unturned target px, moved, scaled and turned by the canvas's turn */
+void hxu__turn_quad(const hxu_canvas *c, hxu_quad *q) {
+    if (!c->turned || !(c->sc > 0)) return;
+    float cx = (q->x0 + q->x1) * 0.5f, cy = (q->y0 + q->y1) * 0.5f;
+    float hx = (q->x1 - q->x0) * 0.5f, hy = (q->y1 - q->y0) * 0.5f;
+    hxu__to_px(c, (cx - c->ox) / c->sc, (cy - c->oy) / c->sc, &cx, &cy);
+    float k = sqrtf(c->ta * c->ta + c->tb * c->tb), ca = c->ta / k, sa = c->tb / k;
+    hx *= k; hy *= k;
+    q->x0 = cx - hx; q->x1 = cx + hx; q->y0 = cy - hy; q->y1 = cy + hy;
+    q->radius *= k; q->stroke *= k; q->feather *= k; q->arc_r *= k; q->arc_w *= k;
+    float qc = q->cs, qs = q->sn;
+    if (qc == 0 && qs == 0) qc = 1;
+    q->cs = qc * ca - qs * sa;
+    q->sn = qs * ca + qc * sa;
+}
+
+/* the colour (and the canvas's gradient), premultiplied, tinted and faded */
+void hxu__paint(const hxu_canvas *c, hxu_color col, hxu_quad *q) {
+    float o[4];
+    q->gray = c->gray;
+    const hxu_gradient *g = c->grad;
+    if (!g || (g->kind != HXU_LINEAR && g->kind != HXU_RADIAL)) {
+        premul_rgba(c, col, o);
+        q->r = o[0]; q->g = o[1]; q->b = o[2]; q->a = o[3];
+        q->grad.kind = 0;
+        return;
+    }
+    premul_rgba(c, mul_color(g->from, col), o);
+    q->r = o[0]; q->g = o[1]; q->b = o[2]; q->a = o[3];
+    premul_rgba(c, mul_color(g->to, col), o);
+    q->grad.r2 = o[0]; q->grad.g2 = o[1]; q->grad.b2 = o[2]; q->grad.a2 = o[3];
+    q->grad.kind = g->kind;
+    hxu__to_px(c, (float)g->x0, (float)g->y0, &q->grad.x0, &q->grad.y0);
+    if (g->kind == HXU_LINEAR) hxu__to_px(c, (float)g->x1, (float)g->y1, &q->grad.x1, &q->grad.y1);
+    else { q->grad.x1 = (float)g->r * hxu__scale(c); q->grad.y1 = 0; }
+}
+
+static void premult(const hxu_canvas *c, hxu_color col, hxu_quad *q) {
+    float o[4];
+    premul_rgba(c, col, o);
+    q->r = o[0]; q->g = o[1]; q->b = o[2]; q->a = o[3];
     q->gray = c->gray;
 }
 
-static void shape(hxu_canvas *c, hxu_rect r, hxu_unit radius, hxu_unit width, hxu_color col) {
-    if (!c->ui->gfx || r.w <= 0 || r.h <= 0 || !(col >> 24)) return;
+static int seen(const hxu_quad *q) { return q->a > 0 || (q->grad.kind && q->grad.a2 > 0); }
+
+static void rect_px(const hxu_canvas *c, hxu_rect r, hxu_quad *q) {
+    q->x0 = c->ox + (float)r.x * c->sc;
+    q->y0 = c->oy + (float)r.y * c->sc;
+    q->x1 = q->x0 + (float)r.w * c->sc;
+    q->y1 = q->y0 + (float)r.h * c->sc;
+}
+
+static void shape_q(hxu_canvas *c, hxu_rect r, hxu_unit radius, hxu_unit width, hxu_color col, int kind, hxu_unit feather) {
+    if (!c->ui->gfx || r.w <= 0 || r.h <= 0) return;
     hxu_quad q;
     memset(&q, 0, sizeof q);
-    q.x0 = c->ox + (float)r.x * c->sc;
-    q.y0 = c->oy + (float)r.y * c->sc;
-    q.x1 = q.x0 + (float)r.w * c->sc;
-    q.y1 = q.y0 + (float)r.h * c->sc;
+    rect_px(c, r, &q);
     float rad = (float)radius * c->sc, half = (q.x1 - q.x0 < q.y1 - q.y0 ? q.x1 - q.x0 : q.y1 - q.y0) * 0.5f;
     q.radius = rad < 0 ? 0 : rad > half ? half : rad;
     q.stroke = width > 0 ? (float)width * c->sc : 0;
-    premult(c, col, &q);
-    if (q.a <= 0) return;
+    q.feather = feather > 0 ? (float)feather * c->sc : 0;
+    q.shape = kind;
+    hxu__paint(c, col, &q);
+    if (!seen(&q)) return;
+    hxu__turn_quad(c, &q);
     c->ui->gfx->quad(c->ui, &q);
+}
+
+static void shape(hxu_canvas *c, hxu_rect r, hxu_unit radius, hxu_unit width, hxu_color col) {
+    shape_q(c, r, radius, width, col, HXU_SHAPE_RECT, 0);
 }
 
 void hxu_fill(hxu_canvas *c, hxu_rect r, hxu_unit radius, hxu_color col) { shape(c, r, radius, 0, col); }
@@ -584,6 +655,75 @@ void hxu_fill(hxu_canvas *c, hxu_rect r, hxu_unit radius, hxu_color col) { shape
 void hxu_stroke(hxu_canvas *c, hxu_rect r, hxu_unit radius, hxu_unit width, hxu_color col) {
     if (width > 0) shape(c, r, radius, width, col);
 }
+
+void hxu_fill_ellipse(hxu_canvas *c, hxu_rect r, hxu_color col) { shape_q(c, r, 0, 0, col, HXU_SHAPE_ELLIPSE, 0); }
+
+void hxu_stroke_ellipse(hxu_canvas *c, hxu_rect r, hxu_unit width, hxu_color col) {
+    if (width > 0) shape_q(c, r, 0, width, col, HXU_SHAPE_ELLIPSE, 0);
+}
+
+void hxu_shadow(hxu_canvas *c, hxu_rect r, hxu_unit radius, hxu_unit blur, hxu_color col) {
+    shape_q(c, r, radius, 0, col, HXU_SHAPE_RECT, blur > 0 ? blur : 1);
+}
+
+static float turn_angle(const hxu_canvas *c) { return c->turned ? atan2f(c->tb, c->ta) : 0.0f; }
+
+void hxu_line(hxu_canvas *c, hxu_unit x0, hxu_unit y0, hxu_unit x1, hxu_unit y1, hxu_unit width, int cap, hxu_color col) {
+    if (!c->ui->gfx || width <= 0) return;
+    float ax, ay, bx, by, s = hxu__scale(c);
+    hxu__to_px(c, (float)x0, (float)y0, &ax, &ay);
+    hxu__to_px(c, (float)x1, (float)y1, &bx, &by);
+    float dx = bx - ax, dy = by - ay, len = sqrtf(dx * dx + dy * dy), w = (float)width * s;
+    if (len < 1e-4f && cap == HXU_CAP_BUTT) return;
+    hxu_quad q;
+    memset(&q, 0, sizeof q);
+    float hl = len * 0.5f + (cap == HXU_CAP_BUTT ? 0.0f : w * 0.5f), cx = (ax + bx) * 0.5f, cy = (ay + by) * 0.5f;
+    q.x0 = cx - hl; q.x1 = cx + hl; q.y0 = cy - w * 0.5f; q.y1 = cy + w * 0.5f;
+    q.radius = cap == HXU_CAP_ROUND ? w * 0.5f : 0;
+    if (len >= 1e-4f) { q.cs = dx / len; q.sn = dy / len; }
+    hxu__paint(c, col, &q);
+    if (seen(&q)) c->ui->gfx->quad(c->ui, &q);
+}
+
+void hxu_arc(hxu_canvas *c, hxu_unit cx, hxu_unit cy, hxu_unit r, float a0, float sweep, hxu_unit width, int cap, hxu_color col) {
+    if (!c->ui->gfx || width <= 0 || r <= 0 || sweep == 0) return;
+    if (fabsf(sweep) >= 6.2831853f) {                        /* the whole circle: a ring */
+        hxu_rect e = { cx - r - width / 2, cy - r - width / 2, 2 * r + width, 2 * r + width };
+        hxu_stroke_ellipse(c, e, width, col);
+        return;
+    }
+    float px, py, s = hxu__scale(c);
+    hxu__to_px(c, (float)cx, (float)cy, &px, &py);
+    hxu_quad q;
+    memset(&q, 0, sizeof q);
+    q.shape = HXU_SHAPE_ARC;
+    q.arc_r = (float)r * s;
+    q.arc_w = (float)width * s * 0.5f;
+    float h = fabsf(sweep) * 0.5f, ext = q.arc_r + q.arc_w;
+    q.arc_s = sinf(h); q.arc_c = cosf(h);
+    q.arc_round = cap == HXU_CAP_ROUND;
+    float mid = a0 + sweep * 0.5f + turn_angle(c) - 1.5707963f;   /* the arc's middle along the quad's +y */
+    q.cs = cosf(mid); q.sn = sinf(mid);
+    q.x0 = px - ext; q.x1 = px + ext; q.y0 = py - ext; q.y1 = py + ext;
+    hxu__paint(c, col, &q);
+    if (seen(&q)) c->ui->gfx->quad(c->ui, &q);
+}
+
+void hxu_canvas_gradient(hxu_canvas *c, const hxu_gradient *g) { c->grad = g; }
+
+void hxu_canvas_turn(hxu_canvas *c, hxu_unit x, hxu_unit y, float angle, float scale) {
+    float fx = (float)x, fy = (float)y, a = scale * cosf(angle), b = scale * sinf(angle);
+    float mx = fx - a * fx + b * fy, my = fy - b * fx - a * fy;       /* about (x, y) */
+    float ta = 1, tb = 0, tx = 0, ty = 0;
+    if (c->turned) { ta = c->ta; tb = c->tb; tx = c->tx; ty = c->ty; }
+    c->ta = ta * a - tb * b;
+    c->tb = ta * b + tb * a;
+    c->tx = ta * mx - tb * my + tx;
+    c->ty = tb * mx + ta * my + ty;
+    c->turned = 1;
+}
+
+void hxu_canvas_unturn(hxu_canvas *c) { c->turned = 0; }
 
 void hxu_draw_image(hxu_canvas *c, hxu_image *img, hxu_rect r, hxu_color tint) {
     if (img) hxu_draw_image_part(c, img, r, 0, 0, img->w, img->h, tint);
@@ -593,16 +733,14 @@ void hxu_draw_image_part(hxu_canvas *c, hxu_image *img, hxu_rect r, int sx, int 
     if (!img || !img->tex || r.w <= 0 || r.h <= 0 || sw <= 0 || sh <= 0) return;
     hxu_quad q;
     memset(&q, 0, sizeof q);
-    q.x0 = c->ox + (float)r.x * c->sc;
-    q.y0 = c->oy + (float)r.y * c->sc;
-    q.x1 = q.x0 + (float)r.w * c->sc;
-    q.y1 = q.y0 + (float)r.h * c->sc;
+    rect_px(c, r, &q);
     q.img = img->tex;
     q.u0 = (float)sx / (float)img->w;
     q.v0 = (float)sy / (float)img->h;
     q.u1 = (float)(sx + sw) / (float)img->w;
     q.v1 = (float)(sy + sh) / (float)img->h;
     premult(c, tint ? tint : 0xFFFFFFFFu, &q);
+    hxu__turn_quad(c, &q);
     if (q.a > 0) c->ui->gfx->quad(c->ui, &q);
 }
 
@@ -649,6 +787,20 @@ int hxu_image_update_yuv(hxu_image *img, const uint8_t *y, int ys, const uint8_t
     return 0;
 }
 
+int hxu_gpu_pictures(hxu *ui) {
+    if (!ui || !ui->gfx || !ui->gfx->yuv_gpu || !ui->plat->gpu_types || !ui->plat->gpu_bind) return 0;
+    return ui->plat->gpu_types(ui);
+}
+
+int hxu_image_update_gpu(hxu_image *img, hxu_gpu_picture *p) {
+    if (!p) return -1;
+    if (!img || !img->yuv || !(hxu_gpu_pictures(img->ui) & p->type)) {
+        if (p->release) p->release(p);
+        return -1;
+    }
+    return img->ui->gfx->yuv_gpu(img->ui, img->tex, p);
+}
+
 void hxu_image_size(const hxu_image *img, int *w, int *h) {
     if (w) *w = img ? img->w : 0;
     if (h) *h = img ? img->h : 0;
@@ -672,8 +824,8 @@ static void set_scissor(hxu *ui, const rctx *c) {
 }
 
 static void draw_content(hxu *ui, hxu_surface *s, const rctx *ctx) {
-    hxu_canvas cv = { ui, s, (s->ox - ctx->ax) * ctx->m, (s->oy - ctx->ay) * ctx->m, s->s * ctx->m,
-                      ctx->alpha, ctx->tint, ctx->gray ? 1.0f : 0.0f };
+    hxu_canvas cv = { .ui = ui, .s = s, .ox = (s->ox - ctx->ax) * ctx->m, .oy = (s->oy - ctx->ay) * ctx->m,
+                      .sc = s->s * ctx->m, .alpha = ctx->alpha, .tint = ctx->tint, .gray = ctx->gray ? 1.0f : 0.0f };
     if (s->draw) s->draw(s, &cv);
     if (!s->first) return;
     rctx cc = *ctx;
@@ -721,8 +873,8 @@ static void draw_surface(hxu *ui, hxu_surface *s, const rctx *pc) {
                 set_scissor(ui, pc);
                 s->dirty = 0;
             }
-            hxu_canvas cv = { ui, s, (s->ox - c.ax) * c.m, (s->oy - c.ay) * c.m, s->s * c.m, c.alpha, c.tint,
-                              c.gray ? 1.0f : 0.0f };
+            hxu_canvas cv = { .ui = ui, .s = s, .ox = (s->ox - c.ax) * c.m, .oy = (s->oy - c.ay) * c.m,
+                              .sc = s->s * c.m, .alpha = c.alpha, .tint = c.tint, .gray = c.gray ? 1.0f : 0.0f };
             hxu_quad q;
             memset(&q, 0, sizeof q);
             q.x0 = cv.ox; q.y0 = cv.oy;
@@ -918,6 +1070,7 @@ void hxu_close(hxu *ui) {
     destroy(ui->root);                     /* and everything under it */
     hxu__rec_free(ui);
     hxu__text_free(ui);
+    hxu__path_free(ui);
     for (uint32_t i = 0; i < ui->nnames; i++) HXU_FREE(ui->names[i]);
     HXU_FREE(ui->names);
     HXU_FREE(ui->q);

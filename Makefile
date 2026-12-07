@@ -1,13 +1,14 @@
 # hxui -- nothing here is needed to use it: add include/ to your include
-# path and compile src/hxu_core.c, src/hxu_record.c, src/hxu_text.c, one platform
+# path and compile src/hxu_core.c, src/hxu_record.c, src/hxu_text.c, src/hxu_path.c, one platform
 # (src/plat_x11.c + src/gfx_gles2.c, or src/plat_null.c) and link
 # -ldl -lpthread -lm. This builds the tests and the demo.
 #
 #   make            tests, then the demo
-#   make test       core + text (headless, sanitized), gl (needs a display),
+#   make test       core, text, shapes (headless, sanitized), gl and shapes_gl (need a display),
 #                   media (needs hxmix: HXMIX=../hxmix by default)
 #   make tsan       core under ThreadSanitizer
 #   make demo       examples/demo on X11 + GLES2   (./build/demo)
+#   make vector     examples/vector: shapes, paths and gradients, animated (./build/vector)
 #   make shaped     examples/shaped: a round clock in a transparent window (./build/shaped)
 #   make test-transparent  a transparent window on this desktop: what shows through, what
 #                   clicks reach (needs a compositor and the ffmpeg command)
@@ -29,7 +30,7 @@ CFLAGS ?= -O2
 WARN   := -std=c11 -Wall -Wextra -Wshadow
 INC    := -Iinclude -Isrc
 B      := build
-CORE   := src/hxu_core.c src/hxu_record.c src/hxu_text.c
+CORE   := src/hxu_core.c src/hxu_record.c src/hxu_text.c src/hxu_path.c
 X11    := src/plat_x11.c src/gfx_gles2.c
 KMS    := src/plat_kms.c src/gfx_gles2.c
 WIN    := src/plat_win32.c src/gfx_gles2.c
@@ -58,12 +59,20 @@ $(B)/media: tests/media.c src/hxu_media.c include/hxu_media.h $(CORE) src/plat_n
 $(B)/audio: tests/audio.c src/hxu_audio.c include/hxu_audio.h src/hxu_media.c $(CORE) src/plat_null.c | $(B)
 	$(CC) $(WARN) $(SAN) $(INC) tests/audio.c src/hxu_media.c $(CORE) src/plat_null.c $(MIX) $(HXMIX)/out/hxm_out_null.c -lpthread -lm -o $@
 
-test: $(B)/core $(B)/text $(B)/gl $(B)/media $(B)/audio
+$(B)/shapes: tests/shapes.c tests/shapes.h $(CORE) src/plat_null.c src/*.h include/hxui.h | $(B)
+	$(CC) $(WARN) $(SAN) $(INC) tests/shapes.c $(CORE) src/plat_null.c -lpthread -lm -o $@
+
+$(B)/shapes_gl: tests/shapes_gl.c tests/shapes.h $(CORE) $(X11) src/*.h include/hxui.h | $(B)
+	$(CC) $(WARN) $(SAN) $(INC) tests/shapes_gl.c $(CORE) $(X11) -ldl -lpthread -lm -o $@
+
+test: $(B)/core $(B)/text $(B)/shapes $(B)/gl $(B)/shapes_gl $(B)/media $(B)/audio
 	$(B)/core
 	$(B)/text
+	$(B)/shapes
 	$(B)/media
 	$(B)/audio
 	ASAN_OPTIONS=detect_leaks=0 $(B)/gl      # the GL driver's own allocations aren't ours
+	ASAN_OPTIONS=detect_leaks=0 $(B)/shapes_gl
 
 # setarch -R: newer kernels randomise mmap more than TSan accepts
 tsan: | $(B)
@@ -91,6 +100,8 @@ kms: | $(B)
 test-kms: | $(B)
 	$(CC) $(WARN) $(SAN) $(INC) tests/gl.c $(CORE) $(KMS) -ldl -lpthread -lm -o $(B)/gl_kms
 	HXU_KMS_OFFSCREEN=1 ASAN_OPTIONS=detect_leaks=0 $(B)/gl_kms
+	$(CC) $(WARN) $(SAN) $(INC) tests/shapes_gl.c $(CORE) $(KMS) -ldl -lpthread -lm -o $(B)/shapes_kms
+	HXU_KMS_OFFSCREEN=1 ASAN_OPTIONS=detect_leaks=0 $(B)/shapes_kms
 
 FFMPEG := -lavformat -lavcodec -lswresample -lswscale -lavutil
 player: | $(B)
@@ -114,6 +125,17 @@ test-ffmpeg: $(B)/sync.mp4 player
 	$(B)/player --selftest --packs $(B)/packs/linux-x86_64 $(B)/sync.mp4
 	$(B)/player --selftest --rgba --packs $(B)/packs/linux-x86_64 $(B)/sync.mp4
 
+# zero-copy video: the hw pack's pictures drawn from the GPU against copies (needs VAAPI)
+$(B)/gpu-h264.mp4: | $(B)
+	ffmpeg -v error -y -f lavfi -i "testsrc2=s=640x360:r=30:d=2" -c:v libx264 -pix_fmt yuv420p $@
+$(B)/gpu-hevc10.mp4: | $(B)
+	ffmpeg -v error -y -f lavfi -i "testsrc2=s=640x360:r=30:d=2" -c:v libx265 -x265-params log-level=error -pix_fmt yuv420p10le $@
+test-gpu: $(B)/gpu-h264.mp4 $(B)/gpu-hevc10.mp4
+	@test -f $(B)/packs/linux-x86_64/hxc_hw.so || { echo "no hw pack: make -C packs PACK=hw && make -C packs packs.txt"; exit 1; }
+	$(CC) $(WARN) $(SAN) $(INC) -Imedia tests/gpu.c media/hxc_load.c $(CORE) $(X11) -lavformat -lavcodec -lavutil \
+		-ldl -lpthread -lm -o $(B)/gpu
+	ASAN_OPTIONS=detect_leaks=0 $(B)/gpu $(B)/packs/linux-x86_64 $(B)/gpu-h264.mp4 $(B)/gpu-hevc10.mp4
+
 FFMPEG_WIN ?= ../ffmpeg-win64
 FFLIBS_WIN := $(foreach l,avformat avcodec swresample swscale avutil,$(FFMPEG_WIN)/lib/lib$(l).dll.a)
 player-win: | $(B)
@@ -130,18 +152,24 @@ player-win: | $(B)
 win: | $(B)
 	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) examples/demo.c $(CORE) $(WIN) $(MIX) $(HXMIX)/out/hxm_out_wasapi.c -static -lole32 -lgdi32 -luser32 -lm -o $(B)/demo.exe
 	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) tests/gl.c $(CORE) $(WIN) -static -lgdi32 -luser32 -o $(B)/gl.exe
+	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) tests/shapes_gl.c $(CORE) $(WIN) -static -lgdi32 -luser32 -o $(B)/shapes_gl.exe
+	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) examples/vector.c $(CORE) $(WIN) -static -lgdi32 -luser32 -lm -o $(B)/vector.exe
 	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) examples/shaped.c $(CORE) $(WIN) -static -lgdi32 -luser32 -lm -o $(B)/shaped.exe
 	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) tests/transparent.c $(CORE) $(WIN) -static -lgdi32 -luser32 -o $(B)/transparent.exe
 
-test-desktop-gl: $(B)/gl
+vector: | $(B)
+	$(CC) $(WARN) $(CFLAGS) $(INC) examples/vector.c $(CORE) $(X11) -ldl -lpthread -lm -o $(B)/vector
+
+test-desktop-gl: $(B)/gl $(B)/shapes_gl
 	HXU_GL=desktop ASAN_OPTIONS=detect_leaks=0 $(B)/gl
+	HXU_GL=desktop ASAN_OPTIONS=detect_leaks=0 $(B)/shapes_gl
 
 size: | $(B)
-	@for f in hxu_core hxu_record hxu_text gfx_gles2 plat_x11 plat_kms plat_null; do \
+	@for f in hxu_core hxu_record hxu_text hxu_path gfx_gles2 plat_x11 plat_kms plat_null; do \
 		$(CC) $(WARN) -Os $(INC) -c src/$$f.c -o $(B)/$$f.os; done
 	size $(B)/*.os
 
 clean:
 	rm -rf $(B)
 
-.PHONY: shaped test-transparent player-win test-ffmpeg player all test tsan demo kms test-kms win test-desktop-gl size clean
+.PHONY: vector test-gpu shaped test-transparent player-win test-ffmpeg player all test tsan demo kms test-kms win test-desktop-gl size clean

@@ -10,7 +10,9 @@
  *                                        instead of YUV in the shader
  *    player --packs DIR ...              decode with the codec packs in DIR
  *                                        (packs/: hxc_*.so or .dll + packs.txt)
- *                                        instead of FFmpeg's own decoders
+ *                                        instead of FFmpeg's own decoders; what
+ *                                        the GPU decodes stays there (zero-copy)
+ *    player --copy ...                   copy the GPU's pictures back instead
  *
  *  Space pauses, Left/Right go back/forward 5 s, Home goes to the start, and
  *  clicking or dragging the bar under a video seeks it. Esc or closing the
@@ -98,15 +100,16 @@ static int on_root(hxu_surface *s, hxu_event *e) {
 }
 
 int main(int argc, char **argv) {
-    int first = 1, rgba = 0;
+    int first = 1, rgba = 0, copy = 0;
     const char *packs = NULL;
     for (; first < argc && argv[first][0] == '-' && argv[first][1] == '-'; first++) {
         if (!strcmp(argv[first], "--selftest")) selftest = 1;
         else if (!strcmp(argv[first], "--rgba")) rgba = 1;
+        else if (!strcmp(argv[first], "--copy")) copy = 1;
         else if (!strcmp(argv[first], "--packs") && first + 1 < argc) packs = argv[++first];
         else { first = argc; break; }
     }
-    if (argc <= first) { fprintf(stderr, "usage: player [--selftest] [--rgba] [--packs DIR] file-or-url ...\n"); return 2; }
+    if (argc <= first) { fprintf(stderr, "usage: player [--selftest] [--rgba] [--copy] [--packs DIR] file-or-url ...\n"); return 2; }
 
     ui = hxu_open(&(hxu_desc){ .title = "hxui player", .width = HXU_DP(960), .height = HXU_DP(540) });
     if (!ui) { fprintf(stderr, "no display\n"); return 1; }
@@ -124,7 +127,8 @@ int main(int argc, char **argv) {
     int cols = n <= 1 ? 1 : n <= 4 ? 2 : 3, rows = (n + cols - 1) / cols;
     for (int i = 0; i < n; i++) {
         hxu_media_decoder dec;
-        if (hxu_ffmpeg_open(&dec, argv[first + i], &(hxu_ffmpeg_opts){ .rgba = rgba, .packs = packs })) continue;
+        if (hxu_ffmpeg_open(&dec, argv[first + i], &(hxu_ffmpeg_opts){ .rgba = rgba, .packs = packs,
+                                                                     .gpu = copy ? 0 : hxu_gpu_pictures(ui) })) continue;
         int8_t pan = cols > 1 ? (int8_t)(((i % cols) * 2 - (cols - 1)) * 48 / (cols - 1)) : 0;
         hxu_media *m = hxu_media_open(ui, &dec, &(hxu_media_desc){ .pan = pan });
         if (!m) continue;

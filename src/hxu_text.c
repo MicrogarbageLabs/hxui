@@ -271,19 +271,7 @@ hxu_unit hxu_draw_text(hxu_canvas *cv, hxu_font *f, hxu_unit size, hxu_unit x, h
 
     hxu_quad q;
     memset(&q, 0, sizeof q);
-    hxu_color col = color;
-    {   /* the same colour path as shapes */
-        hxu_color t = c->tint;
-        uint32_t r = 0;
-        for (int sh = 0; sh < 32; sh += 8) r |= ((((col >> sh) & 255) * ((t >> sh) & 255) + 127) / 255) << sh;
-        col = r;
-        float a = (float)(col >> 24) / 255.0f * c->alpha;
-        q.r = (float)((col >> 16) & 255) / 255.0f * a;
-        q.g = (float)((col >> 8) & 255) / 255.0f * a;
-        q.b = (float)(col & 255) / 255.0f * a;
-        q.a = a;
-        q.gray = c->gray;
-    }
+    hxu__paint(c, color, &q);
     q.mask = 1;
 
     walker w = { (const unsigned char *)utf8, (const unsigned char *)utf8 + len_of(utf8, bytes), NULL, 0, 0 };
@@ -292,7 +280,7 @@ hxu_unit hxu_draw_text(hxu_canvas *cv, hxu_font *f, hxu_unit size, hxu_unit x, h
     float by = (float)(int)(c->oy + (float)baseline * c->sc + 0.5f);      /* a whole-pixel baseline */
     float inv = 1.0f / (float)(k ? k->side : 1);
     while (walk(&w, f, &gf, &g, &at, &adv, &st)) {
-        if (!k || q.a <= 0) continue;
+        if (!k || (q.a <= 0 && !(q.grad.kind && q.grad.a2 > 0))) continue;
         float pen = x0 + at * em_px;
         float base = (float)(int)pen;
         if (pen < 0 && base != pen) base -= 1;
@@ -306,7 +294,9 @@ hxu_unit hxu_draw_text(hxu_canvas *cv, hxu_font *f, hxu_unit size, hxu_unit x, h
         q.y1 = q.y0 + (float)s->h * ratio;
         q.u0 = (float)s->x * inv; q.v0 = (float)s->y * inv;
         q.u1 = (float)(s->x + s->w) * inv; q.v1 = (float)(s->y + s->h) * inv;
-        ui->gfx->quad(ui, &q);
+        hxu_quad t = q;
+        hxu__turn_quad(c, &t);
+        ui->gfx->quad(ui, &t);
     }
     return (hxu_unit)(w.pen * (float)size + 0.5f);
 }

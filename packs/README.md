@@ -98,9 +98,34 @@ NVDEC builds from NVIDIA's header-only `nv-codec-headers` (`NVHDR`, default `../
 - **The pack maps the GPU's image and converts straight from it.** `av_hwframe_transfer_data` first copies the whole frame once more, and switching away from it halved the CPU cost.
 - **On Windows under Wine** there's no D3D11 video decoder, so the pack runs in software, and the player's self-tests pass that way. D3D11VA and NVDEC still need checking on real hardware.
 
+### Zero-copy (Linux)
+
+By default the player leaves the GPU's pictures on the GPU (`--copy` turns this off):
+1. The hw pack exports each VAAPI surface as DMA-BUFs (`hxc_frame.gpu`, asked for with `hxc_params.gpu`).
+2. `hxu_media` queues the picture as it is (`hxu_media_emit_gpu`).
+3. hxui imports the two planes through EGL (`EGL_EXT_image_dma_buf_import`) into textures and draws them with an NV12 shader (`hxu_image_update_gpu`).
+
+The decoder keeps its surface until hxui replaces the picture and releases it.
+
+**Fallbacks to copies:**
+- **Per frame:** RGBA mode, or a failed export.
+- **For the whole window:** an EGL that can't import DMA-BUFs (`hxu_gpu_pictures` returns 0). Windows is in this case for now.
+
+**Measured:** `make test-gpu` draws every 10th frame both ways and reads the window back:
+- **8-bit H.264:** identical to the copied frames.
+- **10-bit HEVC:** within 2 levels, mean 0.09. The copied frames are rounded to 8 bits first; zero-copy keeps all 10.
+- **Cleanup:** every picture is released and no file descriptor is left open.
+- **CPU:** the player's self-test on the 1080p H.264 clip (6.3 s of playback, with sound and UI) used:
+
+| Decoding | CPU |
+|---|---|
+| Software | 6.3 s |
+| GPU, frames copied back | 1.5 s |
+| GPU, zero-copy | 0.6 s |
+
 **Next steps:**
-- **Zero-copy:** hand the GPU's picture to hxui as a texture through EGL dmabuf import on Linux, Mali and the Pi, and D3D11 interop on Windows, instead of copying it back.
-- **Pi and Rockchip:** a V4L2 pack (`h264_v4l2m2m`) for Raspberry Pi OS, and rkmpp for Rockchip.
+- **Windows zero-copy:** D3D11 textures into GL through `WGL_NV_DX_interop2`.
+- **Pi and Rockchip:** a V4L2 pack (`h264_v4l2m2m`) for Raspberry Pi OS and rkmpp for Rockchip. Both produce DMA-BUFs, so the zero-copy path above carries over.
 
 ## Toolchain note: Windows
 

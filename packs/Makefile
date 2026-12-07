@@ -68,6 +68,7 @@ endif
 HWAPI_linux-x86_64 = vaapi nvdec
 HWAPI_win64        = d3d11va nvdec
 HWAPI = $(HWAPI_$(TARGET))
+PACKDEFS = $(if $(and $(filter hw,$(PACK)),$(filter vaapi,$(HWAPI))),-DHXC_VAAPI=1)
 ifeq ($(PACK),hw)
 FFHW = $(foreach a,$(HWAPI),--enable-$(a)) $(if $(filter nvdec,$(HWAPI)),--enable-ffnvcodec --enable-cuda) \
        $(if $(CROSS),--pkg-config=pkg-config) --enable-hwaccel=$(subst $(space),$(comma),$(strip $(foreach a,$(HWAPI),$(foreach d,$(HWDEC),$(d)_$(a)))))
@@ -104,7 +105,7 @@ all: $(PACKLIB)
 
 $(PACKLIB): hxc_ffpack.c $(HXUI)/media/hxc_pack.h pack.map $(WORK)-pic/inst/lib/libavcodec.a
 	mkdir -p $(OUT)
-	$(CC) $(TFLAGS) -shared -O2 -fvisibility=hidden -DHXC_PACK_NAME='"$(PACK)"' -I$(HXUI)/media -I$(WORK)-pic/inst/include \
+	$(CC) $(TFLAGS) -shared -O2 -fvisibility=hidden -DHXC_PACK_NAME='"$(PACK)"' $(PACKDEFS) -I$(HXUI)/media -I$(WORK)-pic/inst/include \
 		hxc_ffpack.c $(call FFLIBS,$(WORK)-pic) -Wl,--gc-sections $(PACKLD) -s -o $@
 	@ls -l $@ | awk '{ print "  $(notdir $@): " $$5 " bytes" }'
 

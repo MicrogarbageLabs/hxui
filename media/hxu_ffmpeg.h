@@ -33,6 +33,8 @@ typedef struct {
     int threads;                 /* video decoding threads; 0 = FFmpeg picks */
     int rgba;                    /* pictures as RGBA, converted here, instead of YUV for the shader */
     const char *packs;           /* decode through the codec packs in this folder; NULL = libavcodec's decoders */
+    int gpu;                     /* packs mode: hxu_gpu_pictures(ui), to let pictures a hardware pack decodes
+                                    stay on the GPU and be drawn from there (zero-copy); 0 = copy them */
 } hxu_ffmpeg_opts;
 
 /* Open url and fill dec. 0, or -1 with the reason on stderr. */

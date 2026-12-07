@@ -82,7 +82,7 @@ static char FLUSH_, END_;
 #define END   ((void *)&END_)      /* the reader reached the end */
 
 typedef struct { void *p[QCAP]; int head, n, end, end_taken; } pqueue;
-typedef struct { uint8_t *px; int64_t pts; } slot;
+typedef struct { uint8_t *px; int64_t pts; hxu_gpu_picture *gpu; } slot;   /* gpu: a picture left on the GPU, not px */
 
 struct hxu_media {
     hxu              *ui;
@@ -143,6 +143,12 @@ struct hxu_media {
 };
 
 static int stale(hxu_media *m, unsigned g) { return g != atomic_load(&m->gen); }
+
+/* a slot let go unshown: a GPU picture in it goes back to the decoder */
+static void slot_drop(slot *s) {
+    if (s->gpu && s->gpu->release) s->gpu->release(s->gpu);
+    s->gpu = NULL;
+}
 
 /* -1 (the caller frees p) on quit or when a seek has made p stale */
 static int qpush(hxu_media *m, pqueue *q, void *p, unsigned g) {
@@ -346,6 +352,29 @@ static void pic_emit(void *ctx, const uint8_t *const pl[3], const int st[3], int
     mx_unlock(&m->mx);
 }
 
+/* the decoder's picture, left on the GPU: into a slot as it is */
+void hxu_media_emit_gpu(void *ctx, hxu_gpu_picture *p, int64_t pts) {
+    hxu_media *m = ctx;
+    unsigned g = m->v_gen;
+    m->vpts = pts >= 0 ? pts : m->vpts;
+    if (stale(m, g) || m->vpts < m->v_from - EARLY_US) { if (p->release) p->release(p); return; }
+    mx_lock(&m->mx);
+    while (m->sn == m->ns && !atomic_load(&m->quit) && !stale(m, g)) cv_wait(&m->cv, &m->mx);
+    if (atomic_load(&m->quit) || stale(m, g)) {
+        mx_unlock(&m->mx);
+        if (p->release) p->release(p);
+        return;
+    }
+    slot *s = &m->s[m->sw];
+    s->gpu = p;
+    s->pts = m->vpts;
+    m->sw = (m->sw + 1) % m->ns;
+    m->sn++;
+    if (!m->v_ready) { m->v_ready = 1; release(m); }
+    cv_wake(&m->cv);
+    mx_unlock(&m->mx);
+}
+
 static void *video_thread(void *arg) {
     hxu_media *m = arg;
     void *p;
@@ -421,6 +450,7 @@ int hxu_media_update(hxu_media *m) {
         slot *s = &m->s[m->sr];
         if (!m->poster && s->pts > now) break;              /* not yet (the first frame shows at once) */
         if (!m->poster && m->sn > 1 && m->s[(m->sr + 1) % m->ns].pts <= now) {   /* a later one is due too */
+            slot_drop(&m->s[m->sr]);
             m->sr = (m->sr + 1) % m->ns;
             m->sn--;
             m->dropped++;
@@ -435,7 +465,10 @@ int hxu_media_update(hxu_media *m) {
     {
         int w = m->dec.info.width, h = m->dec.info.height, cw = (w + 1) / 2, ch = (h + 1) / 2;
         const uint8_t *px = m->s[pick].px;
-        if (m->dec.info.format == HXU_MEDIA_I420)
+        if (m->s[pick].gpu) {                               /* the image takes it, and lets it go after */
+            hxu_image_update_gpu(m->img, m->s[pick].gpu);
+            m->s[pick].gpu = NULL;
+        } else if (m->dec.info.format == HXU_MEDIA_I420)
             hxu_image_update_yuv(m->img, px, w, px + (size_t)w * h, cw, px + (size_t)w * h + (size_t)cw * ch, cw);
         else
             hxu_image_update(m->img, 0, 0, w, h, px, 0);
@@ -490,6 +523,7 @@ int hxu_media_seek(hxu_media *m, int64_t us) {
     qclear(m, &m->vq);
     if (m->lane >= 0) { m->aq.p[m->aq.head] = FLUSH; m->aq.n = 1; }
     if (m->img) { m->vq.p[m->vq.head] = FLUSH; m->vq.n = 1; }
+    for (int i = 0; i < m->sn; i++) slot_drop(&m->s[(m->sr + i) % m->ns]);
     m->sn = 0;
     m->sr = m->sw;                                          /* the slots are empty (a copy under way is dropped) */
     m->nmark = m->markw = 0;
@@ -541,10 +575,10 @@ void hxu_media_close(hxu_media *m) {
     qclear(m, &m->aq);
     qclear(m, &m->vq);
     if (m->lane >= 0) hxm_stream_close(m->d.mix, m->lane);
-    if (m->dec.close) m->dec.close(m->dec.self);
-    if (m->s) for (int i = 0; i < m->ns; i++) free(m->s[i].px);
+    if (m->s) for (int i = 0; i < m->ns; i++) { slot_drop(&m->s[i]); free(m->s[i].px); }
     free(m->s);
-    hxu_image_free(m->img);
+    hxu_image_free(m->img);                                 /* GPU pictures go back before the decoder closes */
+    if (m->dec.close) m->dec.close(m->dec.self);
     cv_free(&m->cv);
     mx_free(&m->mx);
     free(m);

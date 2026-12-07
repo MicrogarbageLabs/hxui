@@ -73,6 +73,13 @@ typedef struct {
     void (*flush)(void *self, int kind);
 } hxu_media_decoder;
 
+/* From decoder->video, with the ctx it was given, in place of emit: a
+ * picture left on the GPU (hxu_gpu_picture; hxui.h). hxu_media takes it
+ * and releases it once it has been shown and replaced, or skipped. Only
+ * for decoders told the window takes GPU pictures (hxu_gpu_pictures); a
+ * decoder can mix them with emit's pictures from memory, frame by frame. */
+void hxu_media_emit_gpu(void *ctx, hxu_gpu_picture *p, int64_t pts_us);
+
 typedef struct {
     hxmix   *mix;           /* NULL = the UI's (hxu_audio_init); without one, silent, video on wall time */
     hxm_out *out;           /* the device's queue for the clock; with mix NULL, the UI's */
