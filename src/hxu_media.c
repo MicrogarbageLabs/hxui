@@ -13,6 +13,7 @@
 #include "hxu_audio.h"
 
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -126,6 +127,7 @@ struct hxu_media {
     slot             *s;
     int               ns, sr, sw, sn;  /* count, read, write, full */
     int               video_done;
+    atomic_int        gpu_refused;     /* the window wouldn't take a GPU picture: copies from now on */
     unsigned          v_gen;
     int64_t           v_from;
     int64_t           vpts;            /* the video thread's last time */
@@ -352,6 +354,8 @@ static void pic_emit(void *ctx, const uint8_t *const pl[3], const int st[3], int
     mx_unlock(&m->mx);
 }
 
+int hxu_media_gpu_refused(void *ctx) { return atomic_load(&((hxu_media *)ctx)->gpu_refused); }
+
 /* the decoder's picture, left on the GPU: into a slot as it is */
 void hxu_media_emit_gpu(void *ctx, hxu_gpu_picture *p, int64_t pts) {
     hxu_media *m = ctx;
@@ -466,7 +470,8 @@ int hxu_media_update(hxu_media *m) {
         int w = m->dec.info.width, h = m->dec.info.height, cw = (w + 1) / 2, ch = (h + 1) / 2;
         const uint8_t *px = m->s[pick].px;
         if (m->s[pick].gpu) {                               /* the image takes it, and lets it go after */
-            hxu_image_update_gpu(m->img, m->s[pick].gpu);
+            if (hxu_image_update_gpu(m->img, m->s[pick].gpu) != 0 && !atomic_exchange(&m->gpu_refused, 1))
+                fprintf(stderr, "hxu_media: the window won't take the decoder's GPU pictures: they are copied from now on\n");
             m->s[pick].gpu = NULL;
         } else if (m->dec.info.format == HXU_MEDIA_I420)
             hxu_image_update_yuv(m->img, px, w, px + (size_t)w * h, cw, px + (size_t)w * h + (size_t)cw * ch, cw);
@@ -609,6 +614,8 @@ hxu_media *hxu_media_open(hxu *ui, const hxu_media_decoder *dec, const hxu_media
     }
     if (in->width > 0 && in->height > 0 && m->dec.video) {
         m->ns = m->d.frames > 0 ? m->d.frames : 3;
+        const char *rg = getenv("HXU_MEDIA_REFUSE_GPU");     /* as if the window took no GPU pictures: tests the copies */
+        if (rg && *rg && strcmp(rg, "0")) atomic_store(&m->gpu_refused, 1);
         m->s = calloc((size_t)m->ns, sizeof *m->s);
         int ok = m->s != NULL;
         int yuv = in->format == HXU_MEDIA_I420;

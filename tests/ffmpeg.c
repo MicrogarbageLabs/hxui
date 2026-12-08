@@ -21,6 +21,7 @@ void hxu_media_emit_gpu(void *ctx, hxu_gpu_picture *p, int64_t pts) {
     printf("FAIL: a GPU picture, unasked\n");
     if (p->release) p->release(p);
 }
+int hxu_media_gpu_refused(void *ctx) { (void)ctx; return 0; }
 
 static int64_t beeps[16], flashes[16];
 static int nb, nf;

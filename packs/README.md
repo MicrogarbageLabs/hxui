@@ -7,6 +7,7 @@ make                        pack 1 for this machine     -> ../build/packs/linux-
 make TARGET=linux-aarch64   Pi Zero 2 (Cortex-A53, 64-bit)
 make TARGET=linux-armv6     Pi Zero (ARM1176)           -- see the toolchain note below
 make TARGET=win64           hxc_basic.dll
+make PACK=v4l2              the board's own decoder through V4L2 (no FFmpeg; Linux)
 make bench FILE=clip.mp4    the pack against the same decoders linked in statically, without PIC
 ```
 
@@ -34,7 +35,7 @@ make player-win            # copies build/packs/win64/*.dll and packs.txt into b
 | 4 modern | HEVC, AV1 | Newer files. Too heavy for the Zero to decode in software |
 | 5 legacy | the rest | |
 
-Each platform also gets a hardware pack, `hxc_hw`; see below. Only pack 1 and the hw pack are built so far. Codecs that share code inside FFmpeg go in the same pack, so the shared code isn't duplicated. For example, MPEG-1/2, MPEG-4 part 2 and H.263 all use the mpegvideo code.
+Each platform also gets a hardware pack: `hxc_hw` for a PC's GPU, and `hxc_v4l2` for a board's own decoder (the Raspberry Pi's); see below. Only pack 1 and the two hardware packs are built so far. Codecs that share code inside FFmpeg go in the same pack, so the shared code isn't duplicated. For example, MPEG-1/2, MPEG-4 part 2 and H.263 all use the mpegvideo code.
 
 ## Pack 1, measured (FFmpeg 8.1)
 
@@ -77,7 +78,7 @@ H.264, HEVC, VP9 and AV1 decoded on the GPU:
 
 NVDEC builds from NVIDIA's header-only `nv-codec-headers` (`NVHDR`, default `../../ffmpeg-src/nvhdr`) and loads NVIDIA's driver libraries at run time.
 
-**How it decides.** Each video decoder opens the first GPU decoder that works. Pictures are copied back from the GPU (NV12, or P010 for 10-bit) and converted to I420. FFmpeg's hwaccels are built on its software decoders, so the same pack decodes in software in two cases: when no GPU decoder opens, and when the GPU turns a stream down (a profile it lacks). AV1 is the exception, because FFmpeg's own AV1 decoder is hardware-only. With no GPU AV1, the pack refuses to open it, so the next pack listed for `av1` gets a turn; a software AV1 pack (dav1d) doesn't exist yet. In `packs.txt` the hw pack comes first, and pack 1 follows as the fallback for H.264 if the hw pack won't load at all (no libva, for instance).
+**How it decides.** Each video decoder opens the first GPU decoder that works. Pictures are copied back from the GPU (NV12, or P010 for 10-bit) and converted to I420. FFmpeg's hwaccels are built on its software decoders, so the same pack decodes in software in two cases: when no GPU decoder opens, and when the GPU turns a stream down (a profile it lacks). AV1 is the exception, because FFmpeg's own AV1 decoder is hardware-only. With no GPU AV1, the pack refuses to open it, so the next pack listed for `av1` gets a turn; a software AV1 pack (dav1d) doesn't exist yet. In `packs.txt` the hw pack comes first, then the V4L2 pack, and pack 1 follows as the fallback for H.264 if the hw pack won't load at all (no libva, for instance).
 
 **Settings.**
 - `HXC_HW=0` keeps the pack to software.
@@ -123,9 +124,47 @@ The decoder keeps its surface until hxui replaces the picture and releases it.
 | GPU, frames copied back | 1.5 s |
 | GPU, zero-copy | 0.6 s |
 
+**If the window won't import them** (an EGL that turns down a format, a pitch or a buffer it can't reach), hxu_media notes it once on stderr, and the adapter maps each later picture's DMA-BUF and passes it on as a copy. It can only do that for linear pictures; tiled ones are dropped. `HXU_MEDIA_REFUSE_GPU=1` forces this, and `make test-ffmpeg` runs the player's self-test that way.
+
 **Next steps:**
 - **Windows zero-copy:** D3D11 textures into GL through `WGL_NV_DX_interop2`.
-- **Pi and Rockchip:** a V4L2 pack (`h264_v4l2m2m`) for Raspberry Pi OS and rkmpp for Rockchip. Both produce DMA-BUFs, so the zero-copy path above carries over.
+- **Rockchip:** its decoders are stateless V4L2 (the request API, `hantro`/`rkvdec`), which this V4L2 pack doesn't speak, or rkmpp. Either produces DMA-BUFs, so the zero-copy path carries over.
+
+## The V4L2 pack (`make PACK=v4l2`): the board's own decoder
+
+`hxc_v4l2.c` drives a Linux memory-to-memory video decoder directly: the Raspberry Pi's `bcm2835-codec` (`/dev/video10`, H.264 on the Zero 2), and the other *stateful* decoders (Amlogic, Qualcomm Venus, Samsung MFC, i.MX). It has no FFmpeg in it: 27 KB on x86-64, 23 KB for the Zero 2 (`make TARGET=linux-aarch64 PACK=v4l2`).
+
+- **Codecs:** it lists H.264, HEVC, VP8, VP9, MPEG-2, MPEG-4 part 2 and MJPEG, and opens a stream only if a device takes it. Otherwise the next pack in `packs.txt` gets it: the Zero 2 has no HEVC decoder, so HEVC goes to software.
+- **Packets:** MP4's length-prefixed NAL units are rewritten as Annex B, with the parameter sets from `avcC`/`hvcC` sent first and again after each seek.
+- **Zero-copy:** the device writes NV12 into its own buffers. Each picture is exported as a DMA-BUF (`VIDIOC_EXPBUF`) and goes back to the device when hxui releases it. There are 6 buffers beyond the device's minimum, for the player's queue and the picture on screen.
+- **Copies:** when the window can't take GPU pictures, the device writes I420 (the Pi's can), and the planes are handed over without conversion. Otherwise NV12 is split here. On a Pi these buffers are uncached, so reading them back is slow. Zero-copy is the path meant for it.
+- **Timing:** times travel through the device as sequence numbers in the buffers' timestamps and are looked up on the way out. Any pts comes back exactly, negative or unknown ones included.
+- **The stream protocol:** the picture buffers are set up when the device reports the stream's size, and set up again at a new size mid-stream. Pictures the caller holds from before stay valid: their buffers are orphaned and kept alive by their DMA-BUFs. A seek restarts both queues. Draining is `V4L2_DEC_CMD_STOP`, until the picture marked last.
+- **Settings:** `HXC_V4L2_DEVICE=/dev/videoN` picks the device; `HXC_VERBOSE=1` says which device, the format and size, and why a stream won't go.
+
+**Tested without a Pi.** `make test-v4l2` runs the pack against the kernel's `vicodec` driver (`sudo modprobe vicodec`), a virtual stateful encoder and decoder for its own FWHT codec, which the pack also accepts for this purpose. The test encodes generated pictures with vicodec, decodes them through the pack and checks:
+- both modes;
+- times, draining and seeking;
+- a size change with pictures held across it;
+- closing the decoder while pictures are still held;
+- file descriptors;
+- drawing through hxui's EGL import, which matches the copies exactly.
+
+Two findings from this machine's AMD GPU:
+- **EGL rejects linear planes whose pitch isn't a multiple of 256 bytes.** vicodec's 640-pixel rows weren't accepted until the test used 768.
+- **The player then falls back to copies** (see above).
+
+The Pi's decoder pads its rows to 32 bytes. Whether vc4's EGL takes its R8/GR88 planes is the first thing to check on the Zero 2.
+
+**On the Zero 2:**
+```
+make -C packs TARGET=linux-aarch64 PACK=v4l2     # or natively on the Pi: make -C packs PACK=v4l2
+make -C packs packs.txt                          # natively: v4l2 first, basic as the fallback
+make test-gpu GPU_CLIPS=h264                     # zero-copy against copies, read back from the window
+HXU_VERBOSE=1 HXC_VERBOSE=1 build/player --packs build/packs/linux-aarch64 movie.mp4
+```
+- Unverified until then: vc4 importing R8/GR88 planes; the CMA memory for 1080p (about 3 MB a picture, 10 to 14 pictures); and that `bcm2835-codec` reports the stream's size before its first picture, as the protocol says.
+- If vc4 won't import the planes, the player falls back to copies, which are slow there. The next step would then be importing NV12 as one external image (`samplerExternalOES`), which vc4 is known to take.
 
 ## Toolchain note: Windows
 

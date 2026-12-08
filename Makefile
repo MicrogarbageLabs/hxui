@@ -23,6 +23,8 @@
 #                   import libs, e.g. FFmpeg-Builds' win64-lgpl-shared) at FFMPEG_WIN=../ffmpeg-win64
 #   make test-ffmpeg  the FFmpeg adapter's timing on a generated flash/beep clip, then the
 #                   player's own self-test on it (needs the ffmpeg command and a display)
+#   make test-v4l2  the V4L2 pack (the Pi's decoder) against the kernel's vicodec test driver:
+#                   copied and zero-copy pictures, seeking, a size change (sudo modprobe vicodec)
 #   make size       code size per file at -Os
 
 CC     ?= cc
@@ -124,17 +126,30 @@ test-ffmpeg: $(B)/sync.mp4 player
 	$(B)/ffmpeg $(B)/sync.mp4 rgba $(B)/packs/linux-x86_64
 	$(B)/player --selftest --packs $(B)/packs/linux-x86_64 $(B)/sync.mp4
 	$(B)/player --selftest --rgba --packs $(B)/packs/linux-x86_64 $(B)/sync.mp4
+	@# the window turning the GPU's pictures down: the adapter reads them back and shows copies
+	@if test -f $(B)/packs/linux-x86_64/hxc_hw.so; then echo "HXU_MEDIA_REFUSE_GPU=1 player --selftest --packs ..."; \
+		HXU_MEDIA_REFUSE_GPU=1 $(B)/player --selftest --packs $(B)/packs/linux-x86_64 $(B)/sync.mp4; fi
 
 # zero-copy video: the hw pack's pictures drawn from the GPU against copies (needs VAAPI)
 $(B)/gpu-h264.mp4: | $(B)
 	ffmpeg -v error -y -f lavfi -i "testsrc2=s=640x360:r=30:d=2" -c:v libx264 -pix_fmt yuv420p $@
 $(B)/gpu-hevc10.mp4: | $(B)
 	ffmpeg -v error -y -f lavfi -i "testsrc2=s=640x360:r=30:d=2" -c:v libx265 -x265-params log-level=error -pix_fmt yuv420p10le $@
-test-gpu: $(B)/gpu-h264.mp4 $(B)/gpu-hevc10.mp4
-	@test -f $(B)/packs/linux-x86_64/hxc_hw.so || { echo "no hw pack: make -C packs PACK=hw && make -C packs packs.txt"; exit 1; }
+# On a Pi, the V4L2 pack stands in for the hw pack, and only H.264 has a decoder: make test-gpu GPU_CLIPS=h264
+PACKDIR   ?= $(B)/packs/linux-$(shell uname -m)
+GPU_CLIPS ?= h264 hevc10
+test-gpu: $(foreach c,$(GPU_CLIPS),$(B)/gpu-$(c).mp4)
+	@test -f $(PACKDIR)/hxc_hw.so -o -f $(PACKDIR)/hxc_v4l2.so || \
+		{ echo "no hardware pack in $(PACKDIR): make -C packs PACK=hw (or PACK=v4l2) && make -C packs packs.txt"; exit 1; }
 	$(CC) $(WARN) $(SAN) $(INC) -Imedia tests/gpu.c media/hxc_load.c $(CORE) $(X11) -lavformat -lavcodec -lavutil \
 		-ldl -lpthread -lm -o $(B)/gpu
-	ASAN_OPTIONS=detect_leaks=0 $(B)/gpu $(B)/packs/linux-x86_64 $(B)/gpu-h264.mp4 $(B)/gpu-hevc10.mp4
+	ASAN_OPTIONS=detect_leaks=0 $(B)/gpu $(PACKDIR) $(foreach c,$(GPU_CLIPS),$(B)/gpu-$(c).mp4)
+
+# the V4L2 pack on this PC: vicodec stands in for the Pi's decoder (skips if it isn't loaded)
+test-v4l2: | $(B)
+	$(MAKE) -C packs PACK=v4l2
+	$(CC) $(WARN) $(SAN) $(INC) -Imedia -DWITH_HXUI tests/v4l2.c media/hxc_load.c $(CORE) $(X11) -ldl -lpthread -lm -o $(B)/v4l2
+	ASAN_OPTIONS=detect_leaks=0 $(B)/v4l2 $(B)/packs/linux-x86_64
 
 FFMPEG_WIN ?= ../ffmpeg-win64
 FFLIBS_WIN := $(foreach l,avformat avcodec swresample swscale avutil,$(FFMPEG_WIN)/lib/lib$(l).dll.a)
@@ -172,4 +187,4 @@ size: | $(B)
 clean:
 	rm -rf $(B)
 
-.PHONY: vector test-gpu shaped test-transparent player-win test-ffmpeg player all test tsan demo kms test-kms win test-desktop-gl size clean
+.PHONY: vector test-gpu test-v4l2 shaped test-transparent player-win test-ffmpeg player all test tsan demo kms test-kms win test-desktop-gl size clean

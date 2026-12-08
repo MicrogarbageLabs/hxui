@@ -20,6 +20,8 @@
  *  GPU's decoder (VAAPI or NVDEC on Linux, D3D11VA or NVDEC on Windows),
  *  pictures copied back to memory; on a stream the GPU can't take, or with
  *  no GPU decoder at all, the same pack decodes in software (AV1 excepted).
+ *  On boards, hxc_v4l2 is the hardware pack: the board's own decoder (the
+ *  Raspberry Pi's) through Linux's V4L2, with no FFmpeg in it.
  *
  *  Codecs are named as FFmpeg names them ("h264", "aac", "mp3", ...).
  *

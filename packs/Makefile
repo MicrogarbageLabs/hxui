@@ -7,11 +7,15 @@
 #   make PACK=hw              the hardware pack: VAAPI + NVDEC on Linux (needs libva-dev),
 #                             D3D11VA + NVDEC on Windows (TARGET=win64); NVDEC needs nothing
 #                             but NVIDIA's headers (NVHDR) to build
+#   make PACK=v4l2            the board's own decoder through V4L2 (Raspberry Pi and other
+#                             stateful decoders): hxc_v4l2.c, no FFmpeg, Linux only
 #   make bench FILE=x.mp4     the pack against the same decoders linked in statically
 #                             without PIC: speed, and that both give the same output
 #
 # FFmpeg source: FFSRC (default ../../ffmpeg-src/ffmpeg-8.1). Each pack holds
 # its own static libavcodec + libavutil; the library exports only hxc_pack.
+
+.DEFAULT_GOAL := all
 
 FFSRC  ?= $(abspath ../../ffmpeg-src/ffmpeg-8.1)
 TARGET ?= linux-x86_64
@@ -103,16 +107,24 @@ PACKLIB = $(OUT)/hxc_$(PACK)$(LIBEXT)
 
 all: $(PACKLIB)
 
+ifeq ($(PACK),v4l2)
+$(PACKLIB): hxc_v4l2.c $(HXUI)/media/hxc_pack.h pack.map
+	mkdir -p $(OUT)
+	$(CC) $(TFLAGS) -std=c11 -Wall -Wextra -shared -O2 -fvisibility=hidden -I$(HXUI)/media hxc_v4l2.c \
+		-lpthread $(PACKLD) -Wl,-z,max-page-size=4096 -s -o $@
+	@ls -l $@ | awk '{ print "  $(notdir $@): " $$5 " bytes" }'
+else
 $(PACKLIB): hxc_ffpack.c $(HXUI)/media/hxc_pack.h pack.map $(WORK)-pic/inst/lib/libavcodec.a
 	mkdir -p $(OUT)
 	$(CC) $(TFLAGS) -shared -O2 -fvisibility=hidden -DHXC_PACK_NAME='"$(PACK)"' $(PACKDEFS) -I$(HXUI)/media -I$(WORK)-pic/inst/include \
 		hxc_ffpack.c $(call FFLIBS,$(WORK)-pic) -Wl,--gc-sections $(PACKLD) -s -o $@
 	@ls -l $@ | awk '{ print "  $(notdir $@): " $$5 " bytes" }'
+endif
 
 # ---- tools: list, dump, bench (this machine only) ---------------------------
 B = $(abspath ../build)
-$(B)/hxcinfo: $(HXUI)/tools/hxcinfo.c $(HXUI)/media/hxc_load.c
-	gcc -O2 -I$(HXUI)/media $^ -ldl -lpthread -o $@
+$(B)/hxcinfo: $(HXUI)/tools/hxcinfo.c $(HXUI)/media/hxc_load.c $(HXUI)/media/hxc_pack.h
+	gcc -O2 -I$(HXUI)/media $(filter %.c,$^) -ldl -lpthread -o $@
 $(B)/hxcdump: $(HXUI)/tools/hxcdump.c
 	gcc -O2 $^ -lavformat -lavcodec -lavutil -o $@
 $(B)/hxcbench: $(HXUI)/tools/hxcbench.c $(HXUI)/media/hxc_load.c
@@ -123,8 +135,8 @@ $(B)/hxcbench-static: $(HXUI)/tools/hxcbench.c hxc_ffpack.c $(WORK)-nopic/inst/l
 		$(HXUI)/tools/hxcbench.c hxc_ffpack.c $(call FFLIBS,$(WORK)-nopic) -Wl,--gc-sections -lm -lpthread -o $@
 
 # packs.txt, the master list, from the packs built for this machine: the hardware
-# pack first, so its codecs are tried there before falling back to software packs
-ORDER = hw basic
+# packs first (the GPU's, then the board's V4L2 decoder), so its codecs are tried there before falling back to software packs
+ORDER = hw v4l2 basic
 packs.txt: $(B)/hxcinfo $(PACKLIB)
 	$(B)/hxcinfo $(OUT) $(foreach p,$(ORDER),$(if $(wildcard $(OUT)/hxc_$(p)$(LIBEXT)),$(p))) > $(OUT)/packs.txt
 	@cat $(OUT)/packs.txt

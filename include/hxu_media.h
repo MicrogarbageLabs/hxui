@@ -79,6 +79,10 @@ typedef struct {
  * for decoders told the window takes GPU pictures (hxu_gpu_pictures); a
  * decoder can mix them with emit's pictures from memory, frame by frame. */
 void hxu_media_emit_gpu(void *ctx, hxu_gpu_picture *p, int64_t pts_us);
+/* 1 once the window has turned a GPU picture down (its EGL wouldn't import
+ * it): from then on the decoder should emit copies instead, or nothing will
+ * show. Any thread. */
+int  hxu_media_gpu_refused(void *ctx);
 
 typedef struct {
     hxmix   *mix;           /* NULL = the UI's (hxu_audio_init); without one, silent, video on wall time */

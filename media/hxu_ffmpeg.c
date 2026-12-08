@@ -28,6 +28,11 @@
 #include <libavutil/intreadwrite.h>
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
+#ifdef __linux__
+#include <linux/dma-buf.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#endif
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -60,6 +65,8 @@ typedef struct {
     hxc_decoder     *ad, *vd;
     int              rate;              /* the rate the sound was opened at */
     int              rate_warned;
+    uint8_t         *gbuf;              /* U and V of a GPU picture read back, when the window won't take it */
+    size_t           gcap;
 } ff;
 
 static int interrupted(void *p) { return atomic_load(&((ff *)p)->abort); }
@@ -235,8 +242,67 @@ static void gpu_release(hxu_gpu_picture *p) {
     free(w);
 }
 
+static void pack_picture(ff *f, const hxc_frame *fr, void *emit, void *ctx);
+
+#ifdef __linux__
+/* the window won't import the decoder's pictures: read a linear NV12 one through its DMA-BUF and
+   pass it on as a copy (slow where the buffer is uncached, as a Pi's decoder's are, but it shows).
+   A tiled one can't be read this way, and is dropped. Releases it either way. */
+static void gpu_copy(ff *f, const hxc_frame *fr, void *emit, void *ctx) {
+    hxc_gpu *g = fr->gpu;
+    int w = g->width, h = g->height, cw = (w + 1) / 2, ch = (h + 1) / 2;
+    if (g->nplanes != 2 || g->plane[0].modifier || g->plane[1].modifier ||
+        g->plane[0].fourcc != 0x20203852u || g->plane[1].fourcc != 0x38385247u) { g->release(g); return; }   /* linear R8 + GR88 only */
+    size_t len[2] = { g->plane[0].offset + (size_t)g->plane[0].pitch * h, g->plane[1].offset + (size_t)g->plane[1].pitch * ch };
+    uint8_t *m[2] = { NULL, NULL };
+    int ok = 1;
+    for (int i = 0; i < 2; i++) {
+        m[i] = mmap(NULL, len[i], PROT_READ, MAP_SHARED, g->plane[i].fd, 0);
+        if (m[i] == MAP_FAILED) { m[i] = NULL; ok = 0; }
+        struct dma_buf_sync s = { DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ };
+        if (m[i]) ioctl(g->plane[i].fd, DMA_BUF_IOCTL_SYNC, &s);
+    }
+    size_t need = 2 * (size_t)cw * ch;
+    if (ok && need > f->gcap) {
+        free(f->gbuf);
+        f->gcap = (f->gbuf = malloc(need)) ? need : 0;
+    }
+    if (ok && f->gbuf) {
+        uint8_t *u = f->gbuf, *v = u + (size_t)cw * ch;
+        for (int y = 0; y < ch; y++) {
+            const uint8_t *s = m[1] + g->plane[1].offset + (size_t)y * g->plane[1].pitch;
+            for (int x = 0; x < cw; x++) { u[y * cw + x] = s[2 * x]; v[y * cw + x] = s[2 * x + 1]; }
+        }
+        hxc_frame c = *fr;
+        c.gpu = NULL;
+        c.width = w;
+        c.height = h;
+        c.color = g->color;
+        c.planes[0] = m[0] + g->plane[0].offset; c.strides[0] = (int)g->plane[0].pitch;
+        c.planes[1] = u; c.strides[1] = cw;
+        c.planes[2] = v; c.strides[2] = cw;
+        pack_picture(f, &c, emit, ctx);
+    }
+    for (int i = 0; i < 2; i++) {
+        if (!m[i]) continue;
+        struct dma_buf_sync s = { DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ };
+        ioctl(g->plane[i].fd, DMA_BUF_IOCTL_SYNC, &s);
+        munmap(m[i], len[i]);
+    }
+    g->release(g);
+}
+#endif
+
 static void pack_picture(ff *f, const hxc_frame *fr, void *emit, void *ctx) {
     int64_t t = us_pack(f, fr->pts);
+    if (fr->gpu && hxu_media_gpu_refused(ctx)) {
+#ifdef __linux__
+        gpu_copy(f, fr, emit, ctx);
+#else
+        fr->gpu->release(fr->gpu);
+#endif
+        return;
+    }
     if (fr->gpu) {
         gpu_pic *w = calloc(1, sizeof *w);
         if (!w) { fr->gpu->release(fr->gpu); return; }
@@ -324,6 +390,7 @@ static void ff_close(void *self) {
     av_frame_free(&f->af);
     av_frame_free(&f->vf);
     free(f->pcm);
+    free(f->gbuf);
     av_free(f->buf);
     avformat_close_input(&f->fmt);
     free(f);

@@ -1,10 +1,10 @@
 /* ============================================================
- *  gpu.c -- zero-copy video: the hw pack's pictures drawn straight from the
+ *  gpu.c -- zero-copy video: a hardware pack's pictures drawn straight from the
  *  GPU (hxu_image_update_gpu) against the same pictures copied back and
  *  drawn from memory (hxu_image_update_yuv). Both are read back from the
  *  window and must match; every GPU picture must be released, and no file
- *  descriptor left open. Needs a display, a GPU decoder (VAAPI) and the
- *  hw pack.
+ *  descriptor left open. Needs a display, a hardware decoder and its pack:
+ *  the hw pack (VAAPI) on a PC, the V4L2 pack on a Pi.
  *
  *    gpu packs-dir clip...     e.g. gpu build/packs/linux-x86_64 h264.mp4 hevc10.mp4
  *
