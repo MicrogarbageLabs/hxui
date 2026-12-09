@@ -4,7 +4,7 @@ A small GUI library in C11, built from two ideas: **surfaces** and **events**.
 
 A surface is a rectangle in a tree. Anchors place it, your callback draws it, and your handler gets its events, which are identified by name. There are no widgets and no fixed list of events: a button is a surface whose handler turns `pointer.down`/`pointer.up` into an event of your own, which bubbles up to whoever cares. Window frames are surfaces too.
 
-It draws with OpenGL ES 2.0, which also runs on a Raspberry Pi Zero's VideoCore IV and on Rockchip's Mali GPUs. On Windows the same renderer runs on desktop OpenGL 2.0 or later. It builds from source with no external headers. The whole engine, text and paths included, is about 94 KB of code at `-Os` (with the X11 platform).
+It draws with OpenGL ES 2.0, which also runs on a Raspberry Pi Zero's VideoCore IV and on Rockchip's Mali GPUs. On Windows the same renderer runs on desktop OpenGL 2.0 or later. It builds from source with no external headers. The whole engine, text and paths included, is about 102 KB of code at `-Os` (with the X11 platform).
 
 ![the demo](docs/demo.png)
 
@@ -21,6 +21,12 @@ Add `include/` to your include path and compile `src/hxu_core.c`, `src/hxu_recor
 
 X11, DRM, GBM, EGL, GLES and opengl32.dll are loaded at runtime, so no development packages are needed to build. On Wayland desktops the X11 platform runs through XWayland.
 
+### X11
+
+- **Text input** goes through an input method (XIM: ibus, fcitx, or Xlib's own compose and dead keys) and `Xutf8LookupString`, so any layout and script types. XIM needs a real `LC_CTYPE`: if the program's is still `"C"`, hxui sets it from the environment (`LC_CTYPE` only, as GLFW and SDL do). With no input method it falls back to `XLookupString` (Latin-1). A commit longer than 7 bytes arrives as one `text` event per code point.
+- **The clipboard** is `CLIPBOARD`. hxui serves `TARGETS`, `UTF8_STRING` and `STRING` while it owns it, and reads `UTF8_STRING` (else `STRING`), large `INCR` transfers included. Reading waits for the owner without dropping any other event. The text stays on offer only while the program runs. PRIMARY (middle-click paste) isn't handled.
+- **Cursors** come from the desktop's cursor theme through libXcursor when it's installed, else from the core cursor font.
+
 ### Windows
 
 `plat_win32.c` opens a normal Win32 window with an OpenGL context. The shaders are GLSL ES 1.00, which desktop GL compiles too, so the drawing is the same code and passes the same GPU tests (`make test-desktop-gl` runs them on desktop GL on Linux).
@@ -28,6 +34,7 @@ X11, DRM, GBM, EGL, GLES and opengl32.dll are loaded at runtime, so no developme
 - **Undecorated windows** are normal windows with the frame removed, so Aero snap, maximize and the taskbar still work. `hxu_window_begin_move`/`begin_resize` hand the drag to Windows.
 - **Live resizing:** the window keeps drawing while Windows runs its own move/resize loop.
 - **Text** comes from `WM_CHAR`, so every keyboard layout and input method works.
+- **The clipboard** is `CF_UNICODETEXT`, converted to and from UTF-8.
 - **Building:** with MinGW-w64, `make win` (cross-compiling from Linux) or `make win WIN_CC=gcc` under MSYS2. With MSVC, compile as C11 with `/std:c11 /experimental:c11atomics`.
 
 ### Full screen without X (KMS)
@@ -92,7 +99,7 @@ Each edge sits at a fraction of the parent's size plus an offset:
 
 ### Events
 
-- **Built-in events** have fixed numbers: pointer down/up/move, wheel, enter/leave, keys, text, focus/blur, resize, frame, close and dpi.
+- **Built-in events** have fixed numbers: pointer down/up/move, wheel, enter/leave, keys, text, focus/blur, resize, frame, close, dpi and wake.
 - **Your own events** come from `hxu_event_id(ui, "my.event")`.
 - **Travel:** an event travels from the root down to the target's parent (capture), then to the target, then back up (bubble). A handler that returns nonzero stops it.
 - **Pointer coordinates** are converted to each handler's own local units.
@@ -224,6 +231,12 @@ make player && ./build/player movie.mp4               # letterboxed; Space, Left
 - `hxu_run` draws only when something changed, and blocks when nothing did. The demo uses 0.04 s of CPU over 3 seconds idle.
 - `hxu_step(ui, 0)` runs one frame, for embedding hxui in a loop you control.
 - Swaps are synced to vsync.
+- **Waking at a time:** `hxu_wake_at(ui, t)` ends the blocking wait at `t` (in `hxu_time_us` time) and sends `wake` to the root. It keeps one time, the earliest asked for, cleared once it's reached. There's no timer list: a caret's blink is a `wake` handler that toggles the caret and asks for the next time. Unlike `HXU_FRAME`, nothing is redrawn in between.
+
+### The platform's own services
+
+- **Clipboard:** `hxu_clipboard_set(ui, utf8, bytes)` and `hxu_clipboard_get(ui, &bytes)`, which returns a NUL-terminated copy to free with `hxu_free`. The text goes as it is: line endings aren't changed. Without a system clipboard (headless, KMS) it's a buffer kept by the UI.
+- **Mouse cursor:** `hxu_set_cursor(ui, HXU_CURSOR_TEXT)`, with arrow, text, hand, the four resize directions, move, wait, crosshair, not-allowed and none (hidden). It's one shape for the window, so set it from your own `enter`/`leave` handlers. KMS ignores it.
 
 ### Threads
 
@@ -275,7 +288,7 @@ make demo    # builds the demo and runs its replay self-test
 
 | Test | Count | What |
 |---|---|---|
-| `tests/core.c` | 53 checks | layout and resizing, DPI, dispatch order, custom events, graying, hidden, round hit tests, capture, focus, what gets drawn (gray, alpha, clipping), cache reuse, freeing a surface from its own handler, posts and the lock from 3 threads, record at 96 dpi and replay at 144 dpi, glides |
+| `tests/core.c` | 70 checks | layout and resizing, DPI, dispatch order, custom events, graying, hidden, round hit tests, capture, focus, what gets drawn (gray, alpha, clipping), cache reuse, freeing a surface from its own handler, posts and the lock from 3 threads, record at 96 dpi and replay at 144 dpi, glides; the wait ending at a wake time, the earliest time winning, a timer re-armed from its handler, a past time; the clipboard buffer (line endings kept, by length, 100 KB, empty) |
 | `tests/text.c` | 20 checks | measuring and linear scaling, carets through multi-byte UTF-8, bad bytes, a quad per visible glyph, cache hits, a 64-px atlas overflowing, fallback fonts and loops |
 | `tests/shapes.c` | 51 checks | every path case below, tessellated and rasterised in software with the GPU's own stencil steps, against the ideal coverage (8 x 8 samples a pixel): total ink within 1%, no pixel off by half; the stencil left clear |
 | `tests/shapes_gl.c` | 56 checks | 28 cases drawn by the GPU and read back against their ideal coverage. Paths: a circle, rings by both rules with the hole either way round, a pentagram by both rules, a concave arrow, a cubic blob, strokes with round and with miter joins, a closed frame, a translucent stroke over itself, a hairline, a turned path, a radial gradient, and fills in a cached surface (a stencil in a render target). Shader shapes: lines with each cap, an ellipse, a circle outline, arcs (butt, round, anticlockwise, over half), a turned rectangle, a linear gradient, a shadow. Also run on desktop GL, KMS and Windows (Wine) |
@@ -295,6 +308,7 @@ Milestones 1 to 3 (core, text, KMS) and Windows, tested on X11 (Cinnamon, AMD wi
 **Coming next:**
 - **Touchpads** (relative handling), **input hotplug**, and **keyboard layouts** beyond US (xkbcommon where it's installed).
 - **Circle on bare metal** for the Pi Zero.
-- **An input method** (xkbcommon) for text beyond Latin-1.
+- **Smooth scrolling** through XInput2 on X11.
+- **An input method on KMS** (xkbcommon) for text beyond the built-in US layout.
 
 CC0.

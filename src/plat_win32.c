@@ -32,6 +32,7 @@
 #include "hxu_internal.h"
 #include "hxu_gl.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -125,6 +126,7 @@ typedef struct {
     int      down;            /* buttons held, a bit each */
     int      wheel_x, wheel_y;/* partial wheel steps, 1/120 */
     WCHAR    high;            /* a surrogate waiting for its pair */
+    int      cursor;          /* HXU_CURSOR_*, shown on WM_SETCURSOR */
     /* transparent (layered) windows: the frame, read back into a bitmap */
     HDC      mem;
     HBITMAP  dib, old;
@@ -259,6 +261,15 @@ static void sized(hxu *ui, wd *x, int w, int h) {
     }
 }
 
+static HCURSOR cursor_of(int shape) {
+    static const LPCWSTR id[HXU_CURSOR_COUNT] = {
+        (LPCWSTR)IDC_ARROW, (LPCWSTR)IDC_IBEAM, (LPCWSTR)IDC_HAND, (LPCWSTR)IDC_SIZEWE, (LPCWSTR)IDC_SIZENS,
+        (LPCWSTR)IDC_SIZENWSE, (LPCWSTR)IDC_SIZENESW, (LPCWSTR)IDC_SIZEALL, (LPCWSTR)IDC_WAIT, (LPCWSTR)IDC_CROSS,
+        (LPCWSTR)IDC_NO, NULL };
+    if (shape < 0 || shape >= HXU_CURSOR_COUNT || !id[shape]) return NULL;   /* NONE: hidden */
+    return LoadCursorW(NULL, id[shape]);
+}
+
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     if (m == WM_NCCREATE) SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)((CREATESTRUCTW *)lp)->lpCreateParams);
     hxu *ui = (hxu *)GetWindowLongPtrW(h, GWLP_USERDATA);
@@ -310,7 +321,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (live && ui->buttons) { ui->buttons = 0; ui->capture = NULL; }
         return 0;
     case WM_SETCURSOR:
-        if (LOWORD(lp) == HTCLIENT) { SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_ARROW)); return TRUE; }
+        if (LOWORD(lp) == HTCLIENT) { SetCursor(cursor_of(x->cursor)); return TRUE; }
         break;
     case WM_SYSCOMMAND:                                      /* Alt alone mustn't open the window menu */
         if ((wp & 0xFFF0) == SC_KEYMENU && lp == 0) return 0;
@@ -576,7 +587,60 @@ static uint64_t p_now(void) {
     return (uint64_t)(c.QuadPart / f.QuadPart) * 1000000u + (uint64_t)(c.QuadPart % f.QuadPart) * 1000000u / (uint64_t)f.QuadPart;
 }
 
+/* ---- cursor and clipboard ------------------------------------------------------ */
+static void p_cursor(hxu *ui, int shape) {
+    wd *x = WD(ui);
+    x->cursor = shape;
+    POINT p;
+    RECT r;
+    if (GetCursorPos(&p) && ScreenToClient(x->hwnd, &p) && GetClientRect(x->hwnd, &r) && PtInRect(&r, p))
+        SetCursor(cursor_of(shape));                    /* now, not at the next mouse move */
+}
+
+static int open_clip(HWND h) {                          /* another program may hold it for a moment */
+    for (int i = 0; i < 10; i++) { if (OpenClipboard(h)) return 1; Sleep(5); }
+    return 0;
+}
+
+static int p_clip_set(hxu *ui, const char *utf8, size_t n) {
+    wd *x = WD(ui);
+    if (n > INT_MAX) return -1;
+    int wn = n ? MultiByteToWideChar(CP_UTF8, 0, utf8, (int)n, NULL, 0) : 0;
+    if (n && wn <= 0) return -1;
+    HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, sizeof(WCHAR) * ((size_t)wn + 1));
+    if (!g) return -1;
+    WCHAR *w = GlobalLock(g);
+    if (wn) MultiByteToWideChar(CP_UTF8, 0, utf8, (int)n, w, wn);
+    w[wn] = 0;
+    GlobalUnlock(g);
+    if (!open_clip(x->hwnd)) { GlobalFree(g); return -1; }
+    EmptyClipboard();
+    int ok = SetClipboardData(CF_UNICODETEXT, g) != NULL;   /* the clipboard owns g now */
+    CloseClipboard();
+    if (!ok) { GlobalFree(g); return -1; }
+    return 0;
+}
+
+static char *p_clip_get(hxu *ui, size_t *len) {
+    wd *x = WD(ui);
+    if (!IsClipboardFormatAvailable(CF_UNICODETEXT) || !open_clip(x->hwnd)) return NULL;
+    char *out = NULL;
+    HANDLE g = GetClipboardData(CF_UNICODETEXT);
+    const WCHAR *w = g ? GlobalLock(g) : NULL;
+    if (w) {
+        int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);   /* with the NUL */
+        if (n > 0 && (out = HXU_MALLOC((size_t)n))) {
+            WideCharToMultiByte(CP_UTF8, 0, w, -1, out, n, NULL, NULL);
+            if (len) *len = (size_t)n - 1;
+        }
+        GlobalUnlock(g);
+    }
+    CloseClipboard();
+    return out;
+}
+
 const hxu_plat hxu_platform = {
     "win32", p_open, p_close, p_pump, p_wait, p_wake, p_present, p_title, p_begin_move, p_begin_resize,
-    p_lock, p_unlock, p_self, p_now, p_handle, NULL, NULL   /* GPU pictures: not yet (D3D11 interop) */
+    p_lock, p_unlock, p_self, p_now, p_handle, NULL, NULL,  /* GPU pictures: not yet (D3D11 interop) */
+    p_clip_set, p_clip_get, p_cursor
 };

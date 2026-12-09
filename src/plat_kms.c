@@ -777,5 +777,6 @@ static int p_gpu_bind(hxu *ui, const hxu_gpu_picture *pic, int plane, int w, int
 
 const hxu_plat hxu_platform = {
     "kms", p_open, p_close, p_pump, p_wait, p_wake, p_present, NULL, NULL, NULL,
-    p_lock, p_unlock, p_self, now_us, NULL, p_gpu_types, p_gpu_bind
+    p_lock, p_unlock, p_self, now_us, NULL, p_gpu_types, p_gpu_bind,
+    NULL, NULL, NULL   /* clipboard: the core's buffer; no cursor shapes */
 };

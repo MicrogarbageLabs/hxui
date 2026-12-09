@@ -103,6 +103,7 @@ enum {
     HXU_EV_FRAME,          /* "frame"         hxu_frame, HXU_FRAME surfaces only */
     HXU_EV_CLOSE,          /* "close"         to the root; unhandled, it quits */
     HXU_EV_DPI,            /* "dpi"           float dpi, to the root */
+    HXU_EV_WAKE,           /* "wake"          uint64_t: the hxu_wake_at time reached, to the root */
     HXU_EV_BUILTIN_COUNT
 };
 
@@ -250,6 +251,40 @@ void hxu_window_begin_move(hxu *ui);
 uintptr_t hxu_window_handle(hxu *ui);                /* from a pointer.down on your title bar */
 enum { HXU_EDGE_LEFT = 1, HXU_EDGE_RIGHT = 2, HXU_EDGE_TOP = 4, HXU_EDGE_BOTTOM = 8 };
 void hxu_window_begin_resize(hxu *ui, int edges);
+
+/* ---- waking at a time ---------------------------------------------------------
+ * hxu_step's blocking wait ends at time_us (hxu_time_us time), and the root
+ * gets "wake" with that time. One time is kept: the earliest asked for,
+ * cleared once it's reached. Timers (a caret's blink, a key held down) are
+ * built on top: ask for the next deadline again from the "wake" handler.
+ * Owner thread (or inside hxu_lock). */
+void hxu_wake_at(hxu *ui, uint64_t time_us);
+
+/* ---- the mouse cursor ---------------------------------------------------------
+ * The pointer's shape over the window, until set again. There is no
+ * per-surface cursor: set it from your own enter/leave handlers. */
+enum {
+    HXU_CURSOR_ARROW, HXU_CURSOR_TEXT, HXU_CURSOR_HAND,
+    HXU_CURSOR_RESIZE_H,      /* left-right */
+    HXU_CURSOR_RESIZE_V,      /* up-down */
+    HXU_CURSOR_RESIZE_NWSE,   /* top-left to bottom-right */
+    HXU_CURSOR_RESIZE_NESW,   /* top-right to bottom-left */
+    HXU_CURSOR_MOVE, HXU_CURSOR_WAIT, HXU_CURSOR_CROSSHAIR, HXU_CURSOR_NOT_ALLOWED,
+    HXU_CURSOR_NONE,          /* hidden */
+    HXU_CURSOR_COUNT
+};
+void hxu_set_cursor(hxu *ui, int shape);
+
+/* ---- the clipboard ------------------------------------------------------------
+ * UTF-8 as it is: line endings aren't changed. Without a system clipboard
+ * (the headless and KMS platforms) it's a buffer kept by the UI. On X11 the
+ * text is offered while this program owns the clipboard, and goes when it
+ * quits. Owner thread. */
+int   hxu_clipboard_set(hxu *ui, const char *utf8, int bytes);   /* bytes < 0: to the NUL. 0 ok, -1 failed */
+/* A copy, NUL-terminated, length in *bytes (may be NULL); free it with
+ * hxu_free. NULL if the clipboard holds no text. */
+char *hxu_clipboard_get(hxu *ui, size_t *bytes);
+void  hxu_free(void *p);
 
 /* ---- threads ------------------------------------------------------------- */
 int  hxu_post(hxu *ui, void (*fn)(hxu *ui, void *arg), void *arg);   /* any thread; -1 if full */
