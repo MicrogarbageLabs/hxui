@@ -127,7 +127,7 @@ typedef struct {
     uint8_t  button;         /* the one that changed (down/up) */
     uint8_t  buttons;        /* held: bit (b - 1) */
     uint16_t mods;
-    int32_t  wheel_x, wheel_y;   /* steps; + is right / down */
+    int32_t  wheel_x, wheel_y;   /* 120 a notch (as on Windows), less for smooth scrolling; + is right / down */
 } hxu_pointer;
 
 /* Keys: printable keys are their unshifted Unicode code point ('a', '1'),
@@ -295,7 +295,7 @@ void hxu_unlock(hxu *ui);
  * The platform feeds input here; so can a bare-metal host (USB HID) or a
  * test. Pixel coordinates are the window's. */
 void hxu_feed_pointer(hxu *ui, hxu_evt type, float x_px, float y_px, int button, uint16_t mods);
-void hxu_feed_wheel(hxu *ui, float x_px, float y_px, int32_t dx, int32_t dy, uint16_t mods);
+void hxu_feed_wheel(hxu *ui, float x_px, float y_px, int32_t dx, int32_t dy, uint16_t mods);   /* 120 a notch */
 void hxu_feed_key(hxu *ui, hxu_evt type, uint32_t key, uint32_t scancode, uint16_t mods, int repeat);
 void hxu_feed_text(hxu *ui, const char *utf8);
 void hxu_feed_resize(hxu *ui, int w_px, int h_px);
@@ -444,7 +444,7 @@ hxu_unit hxu_draw_text(hxu_canvas *c, hxu_font *f, hxu_unit size, hxu_unit x, hx
  * by frame number. A replay finds the same surfaces in whatever layout,
  * size and DPI it runs at. Hover is not recorded.
  *
- *   # hxui 1
+ *   # hxui 2
  *   12 down /panel/ok 0.5 0.5 1
  *   14 up /panel/ok 0.5 0.5 1
  *   20 drag /slider/knob 0.6 0.5

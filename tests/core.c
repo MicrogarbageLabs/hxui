@@ -530,6 +530,45 @@ static void clipboard(void) {
     hxu_close(ui);                                     /* frees the buffer (the leak checker would say) */
 }
 
+
+/* ---- wheel units: 120 a notch; recordings from before (# hxui 1) were whole notches ---- */
+static int wheel_seen[4][2], nwheel;
+static int on_wheel(hxu_surface *s, hxu_event *e) {
+    (void)s;
+    if (e->type != HXU_EV_WHEEL || nwheel >= 4) return 0;
+    hxu_pointer *p = e->data;
+    wheel_seen[nwheel][0] = p->wheel_x; wheel_seen[nwheel][1] = p->wheel_y; nwheel++;
+    return 1;
+}
+static char wrec[512];
+static void wrec_line(void *ctx, const char *line) { (void)ctx; strncat(wrec, line, sizeof wrec - strlen(wrec) - 2); strcat(wrec, "\n"); }
+
+static void wheel_units(void) {
+    hxu *ui = open_ui(96, 100, 100);
+    hxu_surface_new(hxu_root(ui), &(hxu_surface_desc){ .name = "w", .anchor = HXU_STRETCH, .on = on_wheel });
+    hxu_step(ui, 0);
+    wrec[0] = 0;
+    hxu_record_start(ui, wrec_line, NULL);
+    hxu_feed_wheel(ui, 50, 50, 30, -120, 0);
+    hxu_step(ui, 0);
+    hxu_record_stop(ui);
+    CHECK(nwheel == 1 && wheel_seen[0][0] == 30 && wheel_seen[0][1] == -120, "fed as given: %d %d", wheel_seen[0][0], wheel_seen[0][1]);
+    CHECK(strstr(wrec, "# hxui 2\n") && strstr(wrec, " 30 -120 "), "recorded as version 2, in 120ths:\n%s", wrec);
+    nwheel = 0;
+    CHECK(hxu_replay(ui, "# hxui 1\n1 wheel /w 0.5 0.5 0 2 0\n") == 0, "a version 1 script parses");
+    for (int i = 0; i < 5; i++) hxu_step(ui, 0);
+    CHECK(nwheel == 1 && wheel_seen[0][1] == 240, "version 1 notches become 120ths: %d", wheel_seen[0][1]);
+    nwheel = 0;
+    CHECK(hxu_replay(ui, "# hxui 2\n1 wheel /w 0.5 0.5 -7 15 0\n") == 0, "a version 2 script parses");
+    for (int i = 0; i < 5; i++) hxu_step(ui, 0);
+    CHECK(nwheel == 1 && wheel_seen[0][0] == -7 && wheel_seen[0][1] == 15, "version 2 as it is: %d %d", wheel_seen[0][0], wheel_seen[0][1]);
+    nwheel = 0;
+    hxu_replay(ui, "1 wheel /w 0.5 0.5 0 1 0\n");    /* no header: as before, notches */
+    for (int i = 0; i < 5; i++) hxu_step(ui, 0);
+    CHECK(nwheel == 1 && wheel_seen[0][1] == 120, "no header: notches: %d", wheel_seen[0][1]);
+    hxu_close(ui);
+}
+
 int main(void) {
     layout();
     dpi();
@@ -541,6 +580,7 @@ int main(void) {
     recorder();
     wake_time();
     clipboard();
+    wheel_units();
     printf(fails ? "core: %d of %d FAILED\n" : "core: %d checks ok\n", fails ? fails : checks, checks);
     return fails != 0;
 }

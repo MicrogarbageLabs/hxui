@@ -23,6 +23,11 @@
  *  STRING), INCR transfers included. Cursors come from the cursor theme
  *  through libXcursor when it's there, else from the core cursor font.
  *
+ *  Wheels: with XInput 2.1 (libXi), scrolling comes from the pointer's
+ *  scroll valuators, so touchpads and high-resolution wheels give fine
+ *  steps (120 a notch); the wheel buttons the server makes from the same
+ *  scrolling are dropped. Without it, wheel buttons are 120 each.
+ *
  *  Link: -ldl -lpthread (part of libc on glibc 2.34 and later).
  *
  *  Public domain (CC0). No warranty.
@@ -85,6 +90,9 @@ typedef struct {
 typedef struct {
     int type; unsigned long serial; Bool send_event; Display *display; Window window; Atom atom; Time time; int state;
 } XPropertyEvent;
+typedef struct {
+    int type; unsigned long serial; Bool send_event; Display *display; int extension, evtype; unsigned cookie; void *data;
+} XGenericEventCookie;
 typedef union {
     int type;
     XAnyEvent xany;
@@ -97,6 +105,7 @@ typedef union {
     XSelectionEvent xselection;
     XSelectionClearEvent xselectionclear;
     XPropertyEvent xproperty;
+    XGenericEventCookie xcookie;
     long pad[24];
 } XEvent;
 typedef struct {
@@ -107,7 +116,7 @@ typedef struct {
 
 enum { KeyPress = 2, KeyRelease = 3, ButtonPress = 4, ButtonRelease = 5, MotionNotify = 6,
        FocusIn = 9, FocusOut = 10, Expose = 12, ConfigureNotify = 22, PropertyNotify = 28,
-       SelectionClear = 29, SelectionRequest = 30, SelectionNotify = 31, ClientMessage = 33 };
+       SelectionClear = 29, SelectionRequest = 30, SelectionNotify = 31, ClientMessage = 33, GenericEvent = 35 };
 #define PropertyChangeMask  (1L << 22)
 #define PropertyNewValue 0
 #define KeyPressMask        (1L << 0)
@@ -153,6 +162,28 @@ typedef struct _XIC *XIC;
 #define XIMPreeditNothing 0x0008L
 #define XIMStatusNothing  0x0400L
 enum { XBufferOverflow = -1, XLookupChars = 2, XLookupKeySym = 3, XLookupBoth = 4 };
+
+/* XInput 2.1, as much as is used */
+typedef struct { int type, sourceid; } XIAnyClassInfo;
+typedef struct { int type, sourceid, number, scroll_type; double increment; int flags; } XIScrollClassInfo;
+typedef struct { int type, sourceid, number; Atom label; double min, max, value; int resolution, mode; } XIValuatorClassInfo;
+typedef struct { int deviceid; char *name; int use, attachment; Bool enabled; int num_classes; XIAnyClassInfo **classes; } XIDeviceInfo;
+typedef struct { int deviceid, mask_len; unsigned char *mask; } XIEventMask;
+typedef struct { int mask_len; unsigned char *mask; } XIButtonState;
+typedef struct { int mask_len; unsigned char *mask; double *values; } XIValuatorState;
+typedef struct { int base, latched, locked, effective; } XIModifierState;
+typedef struct {
+    int type; unsigned long serial; Bool send_event; Display *display; int extension, evtype; Time time;
+    int deviceid, sourceid, detail; Window root, event, child;
+    double root_x, root_y, event_x, event_y; int flags;
+    XIButtonState buttons; XIValuatorState valuators; XIModifierState mods, group;
+} XIDeviceEvent;
+typedef struct {
+    int type; unsigned long serial; Bool send_event; Display *display; int extension, evtype; Time time;
+    int deviceid, sourceid, reason, num_classes; XIAnyClassInfo **classes;
+} XIDeviceChangedEvent;
+enum { XIAllMasterDevices = 1, XIMasterPointer = 1, XIValuatorClass = 2, XIScrollClass = 3, XIScrollTypeVertical = 1,
+       XI_DeviceChanged = 1, XI_Motion = 6, XI_Enter = 7 };
 #define PropModeReplace 0
 
 #define X_FUNCS(F) \
@@ -211,7 +242,11 @@ enum { XBufferOverflow = -1, XLookupChars = 2, XLookupKeySym = 3, XLookupBoth = 
     F(void, XSetICFocus, (XIC)) \
     F(void, XUnsetICFocus, (XIC)) \
     F(Bool, XFilterEvent, (XEvent *, Window)) \
-    F(int, Xutf8LookupString, (XIC, XKeyEvent *, char *, int, KeySym *, int *))
+    F(int, Xutf8LookupString, (XIC, XKeyEvent *, char *, int, KeySym *, int *)) \
+    /* extension events (XInput 2) */ \
+    F(Bool, XQueryExtension, (Display *, const char *, int *, int *, int *)) \
+    F(Bool, XGetEventData, (Display *, XGenericEventCookie *)) \
+    F(void, XFreeEventData, (Display *, XGenericEventCookie *))
 
 /* ---- EGL ------------------------------------------------------------------------- */
 typedef void *EGLDisplay, *EGLConfig, *EGLSurface, *EGLContext;
@@ -267,6 +302,12 @@ static struct {
     /* libXcursor, for themed cursors; optional */
     void *xcursor;
     Cursor (*XcursorLibraryLoadCursor)(Display *, const char *);
+    /* libXi, for smooth scrolling; optional */
+    void *xi;
+    int (*XIQueryVersion)(Display *, int *, int *);
+    int (*XISelectEvents)(Display *, Window, XIEventMask *, int);
+    XIDeviceInfo *(*XIQueryDevice)(Display *, int, int *);
+    void (*XIFreeDeviceInfo)(XIDeviceInfo *);
 } L;
 
 static int load(void) {
@@ -293,6 +334,12 @@ static int load(void) {
     }
     if ((L.xcursor = dlopen("libXcursor.so.1", RTLD_NOW | RTLD_LOCAL)))
         *(void **)&L.XcursorLibraryLoadCursor = dlsym(L.xcursor, "XcursorLibraryLoadCursor");
+    if ((L.xi = dlopen("libXi.so.6", RTLD_NOW | RTLD_LOCAL))) {
+        *(void **)&L.XIQueryVersion = dlsym(L.xi, "XIQueryVersion");
+        *(void **)&L.XISelectEvents = dlsym(L.xi, "XISelectEvents");
+        *(void **)&L.XIQueryDevice = dlsym(L.xi, "XIQueryDevice");
+        *(void **)&L.XIFreeDeviceInfo = dlsym(L.xi, "XIFreeDeviceInfo");
+    }
     L.x = x; L.egl = e; L.gles = g;
     return 0;
 }
@@ -335,6 +382,13 @@ typedef struct {
     /* the input method; NULL: XLookupString */
     XIM             im;
     XIC             ic;
+    /* smooth scrolling (XInput 2.1); xi_opcode 0: none */
+    int             xi_opcode, scroll_dev, nscroll;
+    struct { int number, vertical, valid; double increment, last; } scroll[8];
+    double          acc_x, acc_y;           /* 120ths not yet sent */
+    Time            smooth_time[2];         /* the last smooth scroll, horizontally and vertically */
+    int             smooth_seen[2];
+    double          mx, my;                 /* the last pointer position fed */
 } xd;
 
 /* which of this program's windows owns CLIPBOARD: asking ourselves would
@@ -403,6 +457,106 @@ static void im_open(xd *x) {
     if (!x->ic) { L.XCloseIM(x->im); x->im = NULL; }
 }
 
+/* ---- smooth scrolling (XInput 2.1) --------------------------------------------------- */
+static uint16_t mods_of(unsigned state);
+
+static void scroll_classes(xd *x, int dev, XIAnyClassInfo **cl, int n) {
+    x->scroll_dev = dev;
+    x->nscroll = 0;
+    for (int i = 0; i < n && x->nscroll < 8; i++) {
+        if (cl[i]->type != XIScrollClass) continue;
+        const XIScrollClassInfo *sc = (const XIScrollClassInfo *)cl[i];
+        if (sc->increment == 0) continue;
+        x->scroll[x->nscroll].number = sc->number;
+        x->scroll[x->nscroll].vertical = sc->scroll_type == XIScrollTypeVertical;
+        x->scroll[x->nscroll].increment = sc->increment;
+        x->scroll[x->nscroll].valid = 0;
+        for (int j = 0; j < n; j++) {                   /* where the axis is now: the first step counts */
+            const XIValuatorClassInfo *v = (const XIValuatorClassInfo *)cl[j];
+            if (v->type == XIValuatorClass && v->number == sc->number) {
+                x->scroll[x->nscroll].last = v->value;
+                x->scroll[x->nscroll].valid = 1;
+            }
+        }
+        x->nscroll++;
+    }
+    x->acc_x = x->acc_y = 0;
+}
+
+static void query_scroll(xd *x, int dev) {
+    int n = 0;
+    XIDeviceInfo *info = L.XIQueryDevice(x->dpy, dev, &n);
+    x->scroll_dev = dev;
+    x->nscroll = 0;
+    if (info && n > 0) scroll_classes(x, dev, info[0].classes, info[0].num_classes);
+    if (info) L.XIFreeDeviceInfo(info);
+}
+
+static void xi_open(xd *x) {
+    int ev, err, maj = 2, min = 1;
+    if (!L.XIQueryVersion || !L.XISelectEvents || !L.XIQueryDevice || !L.XIFreeDeviceInfo ||
+        !L.XQueryExtension(x->dpy, "XInputExtension", &x->xi_opcode, &ev, &err) ||
+        L.XIQueryVersion(x->dpy, &maj, &min) || maj < 2 || (maj == 2 && min < 1)) {
+        x->xi_opcode = 0;
+        return;
+    }
+    unsigned char m[1] = { (1 << XI_DeviceChanged) | (1 << XI_Motion) | (1 << XI_Enter) };
+    XIEventMask em = { XIAllMasterDevices, sizeof m, m };
+    L.XISelectEvents(x->dpy, x->win, &em, 1);
+    int n = 0;
+    XIDeviceInfo *all = L.XIQueryDevice(x->dpy, XIAllMasterDevices, &n);
+    for (int i = 0; all && i < n; i++)
+        if (all[i].use == XIMasterPointer) { scroll_classes(x, all[i].deviceid, all[i].classes, all[i].num_classes); break; }
+    if (all) L.XIFreeDeviceInfo(all);
+}
+
+static void move_to(hxu *ui, xd *x, double px, double py, uint16_t mods) {
+    if (px == x->mx && py == x->my) return;            /* scrolling alone: no move */
+    x->mx = px; x->my = py;
+    hxu_feed_pointer(ui, HXU_EV_POINTER_MOVE, (float)px, (float)py, 0, mods);
+}
+
+/* An XI2 motion: the pointer's position, and its scroll valuators' change as wheel 120ths */
+static void xi_motion(hxu *ui, xd *x, const XIDeviceEvent *d) {
+    uint16_t mods = mods_of((unsigned)d->mods.effective);
+    x->time = d->time;
+    move_to(ui, x, d->event_x, d->event_y, mods);
+    if (d->deviceid != x->scroll_dev) query_scroll(x, d->deviceid);
+    double dx = 0, dy = 0;
+    for (int i = 0, k = 0; i < d->valuators.mask_len * 8; i++) {
+        if (!(d->valuators.mask[i >> 3] & (1 << (i & 7)))) continue;
+        double v = d->valuators.values[k++];
+        for (int j = 0; j < x->nscroll; j++) {
+            if (x->scroll[j].number != i) continue;
+            if (x->scroll[j].valid) {
+                double step = (v - x->scroll[j].last) / x->scroll[j].increment * 120.0;
+                if (x->scroll[j].vertical) dy += step; else dx += step;
+            }
+            x->scroll[j].last = v;
+            x->scroll[j].valid = 1;
+        }
+    }
+    if (dx != 0) { x->smooth_time[0] = d->time; x->smooth_seen[0] = 1; }
+    if (dy != 0) { x->smooth_time[1] = d->time; x->smooth_seen[1] = 1; }
+    x->acc_x += dx; x->acc_y += dy;
+    int32_t ix = (int32_t)x->acc_x, iy = (int32_t)x->acc_y;   /* toward zero; the rest waits */
+    x->acc_x -= ix; x->acc_y -= iy;
+    if (ix || iy) hxu_feed_wheel(ui, (float)x->mx, (float)x->my, ix, iy, mods);
+}
+
+static void xi_event(hxu *ui, xd *x, XGenericEventCookie *c) {
+    if (!x->xi_opcode || c->extension != x->xi_opcode || !L.XGetEventData(x->dpy, c)) return;
+    if (c->evtype == XI_Motion) xi_motion(ui, x, c->data);
+    else if (c->evtype == XI_DeviceChanged) {        /* another device took over the pointer */
+        const XIDeviceChangedEvent *d = c->data;
+        scroll_classes(x, d->deviceid, d->classes, d->num_classes);
+    } else if (c->evtype == XI_Enter) {              /* the valuators moved while we didn't see them */
+        for (int j = 0; j < x->nscroll; j++) x->scroll[j].valid = 0;
+        x->acc_x = x->acc_y = 0;
+    }
+    L.XFreeEventData(x->dpy, c);
+}
+
 static int p_open(hxu *ui, const hxu_desc *d) {
     if (load()) return -1;
     xd *x = calloc(1, sizeof *x);
@@ -458,6 +612,7 @@ static int p_open(hxu *ui, const hxu_desc *d) {
     x->a_incr = L.XInternAtom(x->dpy, "INCR", 0);
     x->a_prop = L.XInternAtom(x->dpy, "HXU_CLIPBOARD", 0);
     im_open(x);
+    xi_open(x);
     if (flags & HXU_WIN_UNDECORATED) {
         long hints[5] = { 2, 0, 0, 0, 0 };          /* MWM_HINTS_DECORATIONS, none */
         Atom a = L.XInternAtom(x->dpy, "_MOTIF_WM_HINTS", 0);
@@ -486,7 +641,9 @@ static int p_open(hxu *ui, const hxu_desc *d) {
     if (egl_up(ui)) return -1;
     if (hxu_gles2_init(ui, getproc)) return -1;
     ui->gfx = &hxu_gles2;
-    if (getenv("HXU_VERBOSE")) fprintf(stderr, "hxui x11: %s, %.0f dpi\n", hxu_gles2_renderer(ui), ui->dpi);
+    if (getenv("HXU_VERBOSE"))
+        fprintf(stderr, "hxui x11: %s, %.0f dpi, input method %s, smooth scrolling %s (%d scroll axes)\n",
+                hxu_gles2_renderer(ui), ui->dpi, x->ic ? "yes" : "no", x->xi_opcode ? "yes" : "no", x->nscroll);
     return 0;
 }
 
@@ -822,8 +979,11 @@ static void p_pump(hxu *ui) {
             if (e.xclient.message_type == x->wm_protocols && (Atom)e.xclient.data.l[0] == x->wm_delete)
                 hxu__request_close(ui);
             break;
-        case MotionNotify:
-            hxu_feed_pointer(ui, HXU_EV_POINTER_MOVE, (float)e.xmotion.x, (float)e.xmotion.y, 0, mods_of(e.xmotion.state));
+        case MotionNotify:                 /* with XI2: while a button holds the pointer (a core grab) */
+            move_to(ui, x, e.xmotion.x, e.xmotion.y, mods_of(e.xmotion.state));
+            break;
+        case GenericEvent:
+            xi_event(ui, x, &e.xcookie);
             break;
         case ButtonPress:
         case ButtonRelease: {
@@ -831,9 +991,12 @@ static void p_pump(hxu *ui) {
             float bx = (float)b->x, by = (float)b->y;
             uint16_t m = mods_of(b->state);
             if (b->button >= 4 && b->button <= 7) {
-                if (e.type == ButtonPress)
-                    hxu_feed_wheel(ui, bx, by, b->button == 6 ? -1 : b->button == 7 ? 1 : 0,
-                                   b->button == 4 ? -1 : b->button == 5 ? 1 : 0, m);
+                int axis = b->button <= 5;                 /* 1 vertical, 0 horizontal */
+                /* the server makes these from smooth scrolling too: XI2 has already sent that */
+                int dup = x->smooth_seen[axis] && (uint32_t)(b->time - x->smooth_time[axis]) < 500;   /* server time is 32-bit */
+                if (e.type == ButtonPress && !dup)
+                    hxu_feed_wheel(ui, bx, by, b->button == 6 ? -120 : b->button == 7 ? 120 : 0,
+                                   b->button == 4 ? -120 : b->button == 5 ? 120 : 0, m);
                 break;
             }
             x->time = b->time;

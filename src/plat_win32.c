@@ -124,7 +124,6 @@ typedef struct {
     int      pend_w, pend_h;  /* a size not yet fed */
     int      pend_drag;       /* 0, or the WM_NCLBUTTONDOWN hit code to start */
     int      down;            /* buttons held, a bit each */
-    int      wheel_x, wheel_y;/* partial wheel steps, 1/120 */
     WCHAR    high;            /* a surrogate waiting for its pair */
     int      cursor;          /* HXU_CURSOR_*, shown on WM_SETCURSOR */
     /* transparent (layered) windows: the frame, read back into a bitmap */
@@ -239,15 +238,12 @@ static void button(hxu *ui, wd *x, int down, int b, LPARAM lp) {
     hxu_feed_pointer(ui, down ? HXU_EV_POINTER_DOWN : HXU_EV_POINTER_UP, px, py, b, mods_now());
 }
 
-static void wheel(hxu *ui, wd *x, int *acc, int delta, int horiz, LPARAM lp) {
+static void wheel(hxu *ui, wd *x, int delta, int horiz, LPARAM lp) {
     POINT p = { (short)LOWORD(lp), (short)HIWORD(lp) };      /* screen coordinates, for wheels */
     ScreenToClient(x->hwnd, &p);
-    *acc += delta;
-    int steps = *acc / WHEEL_DELTA;
-    if (!steps) return;
-    *acc -= steps * WHEEL_DELTA;
-    /* as on X11: wheel away from you is up, -1 */
-    hxu_feed_wheel(ui, (float)p.x, (float)p.y, horiz ? steps : 0, horiz ? 0 : -steps, mods_now());
+    if (!delta) return;
+    /* 120ths of a notch already (WHEEL_DELTA), smooth ones finer; away from you is up, negative */
+    hxu_feed_wheel(ui, (float)p.x, (float)p.y, horiz ? delta : 0, horiz ? 0 : -delta, mods_now());
 }
 
 /* a size from Windows: fed now while Windows' own loop holds the thread, else at the end of the pump */
@@ -339,8 +335,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_XBUTTONDOWN: case WM_XBUTTONUP:                  /* back, forward: 8 and 9 as on X11 */
         button(ui, x, m == WM_XBUTTONDOWN, HIWORD(wp) == XBUTTON1 ? 8 : 9, lp);
         return TRUE;
-    case WM_MOUSEWHEEL:  wheel(ui, x, &x->wheel_y, (short)HIWORD(wp), 0, lp); return 0;
-    case WM_MOUSEHWHEEL: wheel(ui, x, &x->wheel_x, (short)HIWORD(wp), 1, lp); return 0;
+    case WM_MOUSEWHEEL:  wheel(ui, x, (short)HIWORD(wp), 0, lp); return 0;
+    case WM_MOUSEHWHEEL: wheel(ui, x, (short)HIWORD(wp), 1, lp); return 0;
     case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP: {
         int down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
         uint32_t key = key_of(wp);

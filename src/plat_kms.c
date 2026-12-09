@@ -49,6 +49,10 @@
 #include <linux/input.h>
 
 /* ---- libdrm, as much as is used (xf86drmMode.h) ----------------------------------- */
+/* Linux 5.0 and later: wheels in 120ths of a notch, sent beside REL_WHEEL/REL_HWHEEL */
+#define HXU_REL_WHEEL_HI_RES  0x0b
+#define HXU_REL_HWHEEL_HI_RES 0x0c
+
 typedef struct {
     uint32_t clock;
     uint16_t hdisplay, hsync_start, hsync_end, htotal, hskew;
@@ -212,6 +216,7 @@ typedef struct {
     int ax0, ax1, ay0, ay1;            /* touch ranges */
     int tx, ty, touch, touch_was;      /* touch state, applied at SYN */
     int dx, dy, wheel, hwheel;         /* mouse, applied at SYN */
+    int wheel_hi, hwheel_hi, hi;       /* REL_*WHEEL_HI_RES, 120 a notch; hi: some came in this report */
 } indev;
 
 typedef struct {
@@ -551,6 +556,8 @@ static void read_device(hxu *ui, kd *k, indev *d) {
                 else if (e->code == REL_Y) d->dy += e->value;
                 else if (e->code == REL_WHEEL) d->wheel += e->value;
                 else if (e->code == REL_HWHEEL) d->hwheel += e->value;
+                else if (e->code == HXU_REL_WHEEL_HI_RES) { d->wheel_hi += e->value; d->hi = 1; }
+                else if (e->code == HXU_REL_HWHEEL_HI_RES) { d->hwheel_hi += e->value; d->hi = 1; }
                 break;
             case EV_ABS:
                 if (e->code == ABS_X || e->code == ABS_MT_POSITION_X) d->tx = e->value;
@@ -559,10 +566,11 @@ static void read_device(hxu *ui, kd *k, indev *d) {
             case EV_SYN:
                 if (e->code != SYN_REPORT) break;
                 if (d->dx || d->dy) { move_pointer(ui, k, k->cx + (float)d->dx, k->cy + (float)d->dy); d->dx = d->dy = 0; }
-                if (d->wheel || d->hwheel) {
+                if (d->hi) { d->wheel = d->wheel_hi; d->hwheel = d->hwheel_hi; }   /* finer, and the same scroll */
+                else { d->wheel *= 120; d->hwheel *= 120; }
+                if (d->wheel || d->hwheel)
                     hxu_feed_wheel(ui, k->cx, k->cy, d->hwheel, -d->wheel, k->mods);   /* evdev's + is up */
-                    d->wheel = d->hwheel = 0;
-                }
+                d->wheel = d->hwheel = d->wheel_hi = d->hwheel_hi = d->hi = 0;
                 if (d->kind & IN_TOUCH) {
                     float x = (float)(d->tx - d->ax0) * (float)ui->w_px / (float)(d->ax1 - d->ax0 + 1);
                     float y = (float)(d->ty - d->ay0) * (float)ui->h_px / (float)(d->ay1 - d->ay0 + 1);

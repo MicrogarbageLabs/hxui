@@ -4,7 +4,7 @@ A small GUI library in C11, built from two ideas: **surfaces** and **events**.
 
 A surface is a rectangle in a tree. Anchors place it, your callback draws it, and your handler gets its events, which are identified by name. There are no widgets and no fixed list of events: a button is a surface whose handler turns `pointer.down`/`pointer.up` into an event of your own, which bubbles up to whoever cares. Window frames are surfaces too.
 
-It draws with OpenGL ES 2.0, which also runs on a Raspberry Pi Zero's VideoCore IV and on Rockchip's Mali GPUs. On Windows the same renderer runs on desktop OpenGL 2.0 or later. It builds from source with no external headers. The whole engine, text and paths included, is about 102 KB of code at `-Os` (with the X11 platform).
+It draws with OpenGL ES 2.0, which also runs on a Raspberry Pi Zero's VideoCore IV and on Rockchip's Mali GPUs. On Windows the same renderer runs on desktop OpenGL 2.0 or later. It builds from source with no external headers. The whole engine, text and paths included, is about 104 KB of code at `-Os` (with the X11 platform).
 
 ![the demo](docs/demo.png)
 
@@ -26,6 +26,7 @@ X11, DRM, GBM, EGL, GLES and opengl32.dll are loaded at runtime, so no developme
 - **Text input** goes through an input method (XIM: ibus, fcitx, or Xlib's own compose and dead keys) and `Xutf8LookupString`, so any layout and script types. XIM needs a real `LC_CTYPE`: if the program's is still `"C"`, hxui sets it from the environment (`LC_CTYPE` only, as GLFW and SDL do). With no input method it falls back to `XLookupString` (Latin-1). A commit longer than 7 bytes arrives as one `text` event per code point.
 - **The clipboard** is `CLIPBOARD`. hxui serves `TARGETS`, `UTF8_STRING` and `STRING` while it owns it, and reads `UTF8_STRING` (else `STRING`), large `INCR` transfers included. Reading waits for the owner without dropping any other event. The text stays on offer only while the program runs. PRIMARY (middle-click paste) isn't handled.
 - **Cursors** come from the desktop's cursor theme through libXcursor when it's installed, else from the core cursor font.
+- **Smooth scrolling:** with XInput 2.1 (libXi, loaded at runtime), scrolling comes from the pointer's scroll axes, so touchpads and high-resolution wheels send fine steps. The wheel buttons the server makes from the same scrolling are dropped. Without XInput 2.1, each wheel button is 120.
 
 ### Windows
 
@@ -42,7 +43,7 @@ X11, DRM, GBM, EGL, GLES and opengl32.dll are loaded at runtime, so no developme
 `plat_kms.c` is for a board that boots straight into one program: a Raspberry Pi (vc4) or a Rockchip board with a Mali GPU (Panfrost).
 - **Display:** it takes the first connected screen at its preferred mode (or `HXU_MODE=1280x720`) and works out the DPI from the size the screen reports.
 - **Frames** are page-flipped on vsync.
-- **Input** comes straight from evdev: keyboards (US layout built in), mice (shown with the hardware cursor plane, so moving the pointer doesn't redraw anything) and touchscreens.
+- **Input** comes straight from evdev: keyboards (US layout built in), mice (shown with the hardware cursor plane, so moving the pointer doesn't redraw anything) and touchscreens. High-resolution wheels (Linux 5.0 and later) send their finer steps.
 
 Run it from a text console or a service.
 - **Permissions:** it needs the DRM card (the console's user normally has it) and `/dev/input/event*` (the `input` group, or root).
@@ -100,6 +101,7 @@ Each edge sits at a fraction of the parent's size plus an offset:
 ### Events
 
 - **Built-in events** have fixed numbers: pointer down/up/move, wheel, enter/leave, keys, text, focus/blur, resize, frame, close, dpi and wake.
+- **Wheel amounts** are in 120ths of a notch, as on Windows: one click of a plain wheel is 120, and touchpads and high-resolution wheels send less at a time. Add them up and scroll by what's added, not per event. + is right and down.
 - **Your own events** come from `hxu_event_id(ui, "my.event")`.
 - **Travel:** an event travels from the root down to the target's parent (capture), then to the target, then back up (bubble). A handler that returns nonzero stops it.
 - **Pointer coordinates** are converted to each handler's own local units.
@@ -265,7 +267,7 @@ Several windows can run in one program: each makes its GL context current as its
 `hxu_record_start` writes each press, release, drag, wheel step, key and character as a line of text. Each line names the surface it went to by path and the position as a fraction of that surface's size. Hover isn't recorded.
 
 ```
-# hxui 1
+# hxui 2
 1 down /side/ok 0.5 0.5 1 0
 4 drag /canvas 0.2002 0.2
 8 up /canvas 0.6001 0.6 1 0
@@ -274,6 +276,7 @@ Several windows can run in one program: each makes its GL context current as its
 12 glide /panel/track 0.1 0.5 0.8 0.5 20 1 0.45 0.2
 ```
 
+- **Versions:** `# hxui 2` recordings store wheel amounts in 120ths. A recording without that line, or with `# hxui 1`, stores whole notches and replays as 120 each.
 - `hxu_replay` finds each surface by path in the layout as it is now. A recording made at 96 dpi in a small window replays exactly at 144 dpi in a large one; `tests/core.c` checks this.
 - **`glide`** synthesizes a drag: start and end point, a number of frames, an optional curve control point, eased in and out.
 - **`hxu_screenshot`** renders the frame and reads it back, for golden images.
@@ -288,7 +291,7 @@ make demo    # builds the demo and runs its replay self-test
 
 | Test | Count | What |
 |---|---|---|
-| `tests/core.c` | 70 checks | layout and resizing, DPI, dispatch order, custom events, graying, hidden, round hit tests, capture, focus, what gets drawn (gray, alpha, clipping), cache reuse, freeing a surface from its own handler, posts and the lock from 3 threads, record at 96 dpi and replay at 144 dpi, glides; the wait ending at a wake time, the earliest time winning, a timer re-armed from its handler, a past time; the clipboard buffer (line endings kept, by length, 100 KB, empty) |
+| `tests/core.c` | 77 checks | layout and resizing, DPI, dispatch order, custom events, graying, hidden, round hit tests, capture, focus, what gets drawn (gray, alpha, clipping), cache reuse, freeing a surface from its own handler, posts and the lock from 3 threads, record at 96 dpi and replay at 144 dpi, glides; the wait ending at a wake time, the earliest time winning, a timer re-armed from its handler, a past time; the clipboard buffer (line endings kept, by length, 100 KB, empty); wheel amounts in 120ths, recorded as version 2, version 1 recordings replayed as notches |
 | `tests/text.c` | 20 checks | measuring and linear scaling, carets through multi-byte UTF-8, bad bytes, a quad per visible glyph, cache hits, a 64-px atlas overflowing, fallback fonts and loops |
 | `tests/shapes.c` | 51 checks | every path case below, tessellated and rasterised in software with the GPU's own stencil steps, against the ideal coverage (8 x 8 samples a pixel): total ink within 1%, no pixel off by half; the stencil left clear |
 | `tests/shapes_gl.c` | 56 checks | 28 cases drawn by the GPU and read back against their ideal coverage. Paths: a circle, rings by both rules with the hole either way round, a pentagram by both rules, a concave arrow, a cubic blob, strokes with round and with miter joins, a closed frame, a translucent stroke over itself, a hairline, a turned path, a radial gradient, and fills in a cached surface (a stencil in a render target). Shader shapes: lines with each cap, an ellipse, a circle outline, arcs (butt, round, anticlockwise, over half), a turned rectangle, a linear gradient, a shadow. Also run on desktop GL, KMS and Windows (Wine) |
@@ -308,7 +311,6 @@ Milestones 1 to 3 (core, text, KMS) and Windows, tested on X11 (Cinnamon, AMD wi
 **Coming next:**
 - **Touchpads** (relative handling), **input hotplug**, and **keyboard layouts** beyond US (xkbcommon where it's installed).
 - **Circle on bare metal** for the Pi Zero.
-- **Smooth scrolling** through XInput2 on X11.
 - **An input method on KMS** (xkbcommon) for text beyond the built-in US layout.
 
 CC0.
