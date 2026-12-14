@@ -26,6 +26,11 @@
 #   make test-v4l2  the V4L2 pack (the Pi's decoder) against the kernel's vicodec test driver:
 #                   copied and zero-copy pictures, seeking, a size change (sudo modprobe vicodec)
 #   make size       code size per file at -Os
+#   make test-sdl3  the GPU tests (gl, shapes_gl) on SDL 3 + SDL_GPU, and sdl3_embed: hxui inside an
+#                   SDL program's own frame. Needs SDL 3 (pkg-config sdl3, or set SDL3_CFLAGS and
+#                   SDL3_LIBS) and a GPU that takes SPIR-V (Vulkan). MinGW has no sanitizers: SAN=-g
+#   make demo-sdl3  examples/demo on SDL 3 (./build/demo_sdl3), sound through HXMIX_OUT
+#   make shaders-sdl3  rebuild src/hxu_sdlgpu_spv.h from shaders/ (needs glslc)
 
 CC     ?= cc
 CFLAGS ?= -O2
@@ -39,6 +44,10 @@ WIN    := src/plat_win32.c src/gfx_gles2.c
 WIN_CC ?= x86_64-w64-mingw32-gcc
 SAN    := -O1 -g -fsanitize=address,undefined
 HXMIX  ?= ../hxmix
+HXMIX_OUT ?= $(HXMIX)/out/hxm_out_alsa.c
+SDL3_CFLAGS ?= $(shell pkg-config --cflags sdl3 2>/dev/null)
+SDL3_LIBS   ?= $(shell pkg-config --libs sdl3 2>/dev/null)
+SDL3   := src/plat_sdl3.c src/gfx_sdlgpu.c
 MIX    := -I$(HXMIX)/include $(HXMIX)/src/hxmix.c $(HXMIX)/src/hxm_wav.c src/hxu_audio.c
 
 all: test demo
@@ -179,6 +188,21 @@ test-desktop-gl: $(B)/gl $(B)/shapes_gl
 	HXU_GL=desktop ASAN_OPTIONS=detect_leaks=0 $(B)/gl
 	HXU_GL=desktop ASAN_OPTIONS=detect_leaks=0 $(B)/shapes_gl
 
+test-sdl3: | $(B)
+	$(CC) $(WARN) $(SAN) $(INC) $(SDL3_CFLAGS) tests/gl.c $(CORE) $(SDL3) $(SDL3_LIBS) -lm -o $(B)/gl_sdl3
+	$(CC) $(WARN) $(SAN) $(INC) $(SDL3_CFLAGS) tests/shapes_gl.c $(CORE) $(SDL3) $(SDL3_LIBS) -lm -o $(B)/shapes_sdl3
+	$(CC) $(WARN) $(SAN) $(INC) $(SDL3_CFLAGS) tests/sdl3_embed.c $(CORE) $(SDL3) $(SDL3_LIBS) -lm -o $(B)/sdl3_embed
+	ASAN_OPTIONS=detect_leaks=0 $(B)/gl_sdl3
+	ASAN_OPTIONS=detect_leaks=0 $(B)/shapes_sdl3
+	ASAN_OPTIONS=detect_leaks=0 $(B)/sdl3_embed
+
+demo-sdl3: | $(B)
+	$(CC) $(WARN) $(CFLAGS) $(INC) $(SDL3_CFLAGS) examples/demo.c $(CORE) $(SDL3) $(MIX) $(HXMIX_OUT) $(SDL3_LIBS) -lm -o $(B)/demo_sdl3
+	$(B)/demo_sdl3 --selftest
+
+shaders-sdl3:
+	tools/sdlgpu_shaders.sh
+
 size: | $(B)
 	@for f in hxu_core hxu_record hxu_text hxu_path gfx_gles2 plat_x11 plat_kms plat_null; do \
 		$(CC) $(WARN) -Os $(INC) -c src/$$f.c -o $(B)/$$f.os; done
@@ -187,4 +211,4 @@ size: | $(B)
 clean:
 	rm -rf $(B)
 
-.PHONY: vector test-gpu test-v4l2 shaped test-transparent player-win test-ffmpeg player all test tsan demo kms test-kms win test-desktop-gl size clean
+.PHONY: test-sdl3 demo-sdl3 shaders-sdl3 vector test-gpu test-v4l2 shaped test-transparent player-win test-ffmpeg player all test tsan demo kms test-kms win test-desktop-gl size clean

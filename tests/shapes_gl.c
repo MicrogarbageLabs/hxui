@@ -34,6 +34,11 @@ int main(int argc, char **argv) {
         hxu_surface *s = hxu_surface_new(hxu_root(ui), &(hxu_surface_desc){ .name = "case", .anchor = HXU_STRETCH,
                                                                            .draw = draw, .flags = cur->cache ? HXU_CACHE : 0 });
         for (int i = 0; i < 2; i++) hxu_step(ui, 0);
+        hxu_size_px(ui, &w, &h);           /* a window manager may have changed it since (Windows widens */
+        if (w != SW || h != SW) {          /* a framed window narrower than ~160 px): the reads would overrun */
+            printf("shapes_gl: the window became %dx%d, not %dx%d: skipped\n", w, h, SW, SW);
+            break;
+        }
         CHECK(hxu_screenshot(ui, px) == 0, "screenshot");
         for (int i = 0; i < SW * SW; i++) got[i] = (float)((px[i] >> 16) & 255) / 255.0f;
         reference(cur, want);

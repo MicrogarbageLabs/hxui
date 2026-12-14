@@ -4,7 +4,7 @@ A small GUI library in C11, built from two ideas: **surfaces** and **events**.
 
 A surface is a rectangle in a tree. Anchors place it, your callback draws it, and your handler gets its events, which are identified by name. There are no widgets and no fixed list of events: a button is a surface whose handler turns `pointer.down`/`pointer.up` into an event of your own, which bubbles up to whoever cares. Window frames are surfaces too.
 
-It draws with OpenGL ES 2.0, which also runs on a Raspberry Pi Zero's VideoCore IV and on Rockchip's Mali GPUs. On Windows the same renderer runs on desktop OpenGL 2.0 or later. It builds from source with no external headers. The whole engine, text and paths included, is about 94 KB of code at `-Os` (with the X11 platform).
+It draws with OpenGL ES 2.0, which also runs on a Raspberry Pi Zero's VideoCore IV and on Rockchip's Mali GPUs. On Windows the same renderer runs on desktop OpenGL 2.0 or later. On SDL 3 it draws through SDL_GPU (Vulkan), in a window of its own or over an SDL program's own frame. It builds from source with no external headers. The whole engine, text and paths included, is about 94 KB of code at `-Os` (with the X11 platform).
 
 ![the demo](docs/demo.png)
 
@@ -17,6 +17,7 @@ Add `include/` to your include path and compile `src/hxu_core.c`, `src/hxu_recor
 | X11 + EGL + GLES2 | `src/plat_x11.c src/gfx_gles2.c` | `-ldl -lpthread` |
 | Windows: Win32 + WGL | `src/plat_win32.c src/gfx_gles2.c` | `-lgdi32 -luser32` (MSVC: automatic) |
 | full screen: DRM/KMS + GBM + EGL + evdev | `src/plat_kms.c src/gfx_gles2.c` | `-ldl -lpthread` |
+| SDL 3 + SDL_GPU (Vulkan) | `src/plat_sdl3.c src/gfx_sdlgpu.c` | SDL 3 (`pkg-config sdl3`) |
 | headless (tests) | `src/plat_null.c` | `-lpthread` |
 
 X11, DRM, GBM, EGL, GLES and opengl32.dll are loaded at runtime, so no development packages are needed to build. On Wayland desktops the X11 platform runs through XWayland.
@@ -29,6 +30,43 @@ X11, DRM, GBM, EGL, GLES and opengl32.dll are loaded at runtime, so no developme
 - **Live resizing:** the window keeps drawing while Windows runs its own move/resize loop.
 - **Text** comes from `WM_CHAR`, so every keyboard layout and input method works.
 - **Building:** with MinGW-w64, `make win` (cross-compiling from Linux) or `make win WIN_CC=gcc` under MSYS2. With MSVC, compile as C11 with `/std:c11 /experimental:c11atomics`.
+
+### SDL 3
+
+`plat_sdl3.c` and `gfx_sdlgpu.c` run hxui on SDL 3, drawing through SDL's GPU API. The shaders are SPIR-V, so the device is Vulkan (on Windows, Linux and Android). They're built from `shaders/` into `src/hxu_sdlgpu_spv.h`, which is committed: building needs SDL 3 and nothing else, and `make shaders-sdl3` rebuilds the header after a shader changes (it needs `glslc`).
+
+- **The drawing** is the GLES2 renderer's: the same shader, ported to GLSL 4.50, and the same stencil steps for paths. SDL_GPU fixes the stencil state in its pipelines, and uploads only between render passes. So the renderer records each frame's quads and runs them as one render pass, starting a new one only where an upload or a render target comes between them. The GPU tests (`gl`, `shapes_gl`) and the demo's self-test pass on it, and the demo's screenshot matches the GLES2 renderer's to within 1/255 on every pixel.
+- **The frame** is drawn into a texture of the UI's own, only when something changed, and blended onto the window when it's shown.
+- **Not yet:** transparent windows (`HXU_WIN_TRANSPARENT` gives a plain undecorated one), `hxu_window_begin_move`/`begin_resize`, and GPU video pictures (`hxu_image_update_gpu`). Metal and Direct3D 12 would need the shaders in MSL and DXIL too.
+
+**Inside an SDL program.** A game or tool that already has an SDL window and GPU device can put hxui over its own frame. `hxu_sdl3_open` takes the program's window and device. The program keeps its loop and its events, and does three things a frame:
+- **Passes its events on.** `hxu_sdl3_event` returns 1 for the UI's own events: the pointer is over a surface (other than the root) or held by one, or a surface has the keys. The program skips those.
+- **Calls `hxu_step(ui, 0)`**, which draws the UI's texture only when something changed.
+- **Blends it in.** `hxu_sdl3_draw` blends the UI's texture over the program's frame in a render pass of its own.
+
+```c
+#include "hxu_sdl3.h"
+
+hxu *ui = hxu_sdl3_open(&(hxu_desc){ 0 }, win, dev);   /* background 0: see-through */
+/* ...build surfaces as usual; then each frame: */
+while (SDL_PollEvent(&e))
+    if (!hxu_sdl3_event(ui, &e)) game_event(&e);
+hxu_step(ui, 0);
+SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(dev);
+SDL_WaitAndAcquireGPUSwapchainTexture(cmd, win, &tex, NULL, NULL);
+game_draw(cmd, tex);
+hxu_sdl3_draw(ui, cmd, tex, SDL_GetGPUSwapchainTextureFormat(dev, win));
+SDL_SubmitGPUCommandBuffer(cmd);
+```
+
+- **Size:** the UI is the window's size in pixels and follows it through the window events passed on.
+- **Text input:** `hxu_sdl3_wants_text` says when a surface has the keys, so the program can turn SDL text input on.
+- **Closing:** the window's close button stays the program's.
+
+```
+make test-sdl3 demo-sdl3                 # with pkg-config's sdl3
+make test-sdl3 SAN=-g SDL3_CFLAGS=-I... SDL3_LIBS="...libSDL3.a -l..."   # MinGW, a static SDL
+```
 
 ### Full screen without X (KMS)
 
@@ -286,6 +324,7 @@ make demo    # builds the demo and runs its replay self-test
 | `make test-v4l2` | 27 checks | the V4L2 pack against the kernel's vicodec test driver (`sudo modprobe vicodec`), which behaves as the Pi's decoder does: pictures copied out and as DMA-BUFs read back, each within 0.6 levels of what went into vicodec's encoder, times through intact (negative ones too), draining, a seek, a size change mid-stream with pictures held across it, closing with pictures still out, no file descriptor left; then the DMA-BUFs drawn through hxui's EGL import, matching the copies exactly |
 | `make test-transparent` | 16 checks | a transparent window over a magenta one on this desktop: a screen grab shows magenta through the clear parts, the opaque disc, the half-clear blend and soft edges; the input shape covers the disc and the bar but not the disc's corners or the clear rest, and follows when the disc is hidden. (`transparent.exe` checks clicks with `WindowFromPoint` on Windows; under Wine, which ignores layered alpha there, it skips that) |
 | `make test-kms` | 23 checks | the same GPU checks through the KMS platform's GBM/EGL path, offscreen on the render node |
+| `tests/sdl3_embed.c` | 18 checks | hxui inside an SDL program (`make test-sdl3`): blended over the program's own frame (clear where it draws nothing, opaque and half-alpha surfaces, exact edges at its own size); the program's events split between it and the UI (a press on a surface and its release off it are the UI's, a press on empty space the program's, keys once something is focused); an unchanged UI not drawn again; following a resize. `make test-sdl3` also runs `gl` and `shapes_gl` on SDL_GPU |
 | `demo --selftest` | | replays a script through the demo's own buttons, slider and text field and checks the state it leaves |
 
 ## Status
