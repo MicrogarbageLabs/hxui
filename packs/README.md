@@ -150,6 +150,8 @@ The decoder keeps its surface until hxui replaces the picture and releases it.
 - file descriptors;
 - drawing through hxui's EGL import, which matches the copies exactly.
 
+It passes with vicodec loaded both ways: single-planar, as the Pi's decoder is, and `multiplanar=1`, as most other boards' decoders are.
+
 Two findings from this machine's AMD GPU:
 - **EGL rejects linear planes whose pitch isn't a multiple of 256 bytes.** vicodec's 640-pixel rows weren't accepted until the test used 768.
 - **The player then falls back to copies** (see above).
