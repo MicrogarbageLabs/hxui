@@ -319,6 +319,32 @@ Several windows can run in one program: each makes its GL context current as its
 - **`glide`** synthesizes a drag: start and end point, a number of frames, an optional curve control point, eased in and out.
 - **`hxu_screenshot`** renders the frame and reads it back, for golden images.
 
+### Tutorials and demos
+
+The same scripts, written by hand, make tutorials and live demos: a pointer glides along a curve to a button, clicks, types at a speed you can read, and captions explain each step. Because steps name surfaces by path, a tutorial lands in the right place at any window size and DPI, which a screen recording can't.
+
+```
+# hxui 2
+0   say "Drag a class onto the canvas"
++20 move /side/palette#class 0.3 0.5 45
++15 dragto /view/canvas 0.3 0.35 55
++15 type "Customer\n- name: String" 10
++20 press ctrl+enter
++40 move /view/canvas#Customer.link 0.5 0.5
++20 click 1 2
++300 say ""
+```
+
+- **Timing:** a step's time is a frame number from the start, or `+N`: N frames after the step before has finished (after a move has arrived, or the last character is typed). A frame is a 60th of a second.
+- **`move PATH U V [FRAMES [BEND]]`** takes the pointer from where it is to a point, eased in and out along a curve bowed to one side by BEND (a share of the distance; default 0.12, 0 is straight). Hover follows it, as it would a real mouse.
+- **`dragto PATH U V [FRAMES [BUTTON [BEND]]]`** does the same with a button held: drag and drop, from one surface to another.
+- **`click [BUTTON [COUNT]]`** clicks where the pointer is; COUNT 2 is a double-click.
+- **`type "TEXT" [PER_SECOND]`** types one character at a time, about 10 a second by default, a little unevenly, with longer pauses after spaces and punctuation, as a person types. `\n` is Enter and `\t` Tab.
+- **`press KEYS`** presses a key: `ctrl+s`, `shift+tab`, `enter`, `esc`, `f2`, `left`, `delete`, any single character.
+- **`say "TEXT"`** sends `replay.say` (the text, `""` to clear) to the root, for the app to show as a caption. `wait` does nothing, to end on a pause.
+- **Spots:** `PATH#NAME` is a part of a surface the app draws itself, such as a list row or a shape on a canvas. `hxu_replay_spots` gives hxui a function that answers "where is NAME in this surface now", and it may scroll the part into view first.
+- **`hxu_replay_ex(ui, script, HXU_REPLAY_TUTORIAL)`** plays one for a person to watch: frames follow the clock, hxui draws the pointer over everything (with a ring when it presses), real mouse movement is ignored, and a real click, key or wheel stops it without doing anything else, so the person can take over. The root gets `replay.end` when it has finished or been stopped. The flags are also separate: `HXU_REPLAY_REALTIME`, `HXU_REPLAY_CURSOR`, `HXU_REPLAY_STOP_ON_INPUT`.
+
 ## Tests
 
 ```
@@ -329,7 +355,7 @@ make demo    # builds the demo and runs its replay self-test
 
 | Test | Count | What |
 |---|---|---|
-| `tests/core.c` | 77 checks | layout and resizing, DPI, dispatch order, custom events, graying, hidden, round hit tests, capture, focus, what gets drawn (gray, alpha, clipping), cache reuse, freeing a surface from its own handler, posts and the lock from 3 threads, record at 96 dpi and replay at 144 dpi, glides; the wait ending at a wake time, the earliest time winning, a timer re-armed from its handler, a past time; the clipboard buffer (line endings kept, by length, 100 KB, empty); wheel amounts in 120ths, recorded as version 2, version 1 recordings replayed as notches |
+| `tests/core.c` | 100 checks | layout and resizing, DPI, dispatch order, custom events, graying, hidden, round hit tests, capture, focus, what gets drawn (gray, alpha, clipping), cache reuse, freeing a surface from its own handler, posts and the lock from 3 threads, record at 96 dpi and replay at 144 dpi, glides; hand-written tutorial steps (relative timing, hover moves, clicks where the pointer is, typing one character at a time, shortcuts, captions, drags between surfaces and how far they bow, named spots, real time), and a real press or key stopping a tutorial without acting; the wait ending at a wake time, the earliest time winning, a timer re-armed from its handler, a past time; the clipboard buffer (line endings kept, by length, 100 KB, empty); wheel amounts in 120ths, recorded as version 2, version 1 recordings replayed as notches |
 | `tests/text.c` | 20 checks | measuring and linear scaling, carets through multi-byte UTF-8, bad bytes, a quad per visible glyph, cache hits, a 64-px atlas overflowing, fallback fonts and loops |
 | `tests/shapes.c` | 51 checks | every path case below, tessellated and rasterised in software with the GPU's own stencil steps, against the ideal coverage (8 x 8 samples a pixel): total ink within 1%, no pixel off by half; the stencil left clear |
 | `tests/shapes_gl.c` | 56 checks | 28 cases drawn by the GPU and read back against their ideal coverage. Paths: a circle, rings by both rules with the hole either way round, a pentagram by both rules, a concave arrow, a cubic blob, strokes with round and with miter joins, a closed frame, a translucent stroke over itself, a hairline, a turned path, a radial gradient, and fills in a cached surface (a stencil in a render target). Shader shapes: lines with each cap, an ellipse, a circle outline, arcs (butt, round, anticlockwise, over half), a turned rectangle, a linear gradient, a shadow. Also run on desktop GL, KMS and Windows (Wine) |

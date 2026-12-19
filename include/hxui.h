@@ -452,6 +452,29 @@ hxu_unit hxu_draw_text(hxu_canvas *c, hxu_font *f, hxu_unit size, hxu_unit x, hx
  *   30 text 61
  *   40 glide /canvas 0.1 0.1 0.9 0.8 30 1 0.5 0.0    (synthesised: from, to,
  *        frames, button, optional curve control point; eased in and out)
+ *
+ * Scripts written by hand (a tutorial, a demo) have more steps. A step's
+ * time can be +N: N frames after the step before has finished. A frame is
+ * a 60th of a second.
+ *
+ *   +0  say "Drag a class onto the canvas"   a caption: "replay.say" to the root
+ *   +30 move /palette/class 0.5 0.5 40 0.1   the pointer from where it is to
+ *        there, over 40 frames (default 30), bowed by 0.1 of the distance
+ *        (default 0.12; 0 straight, negative the other way); eased
+ *   +10 dragto /canvas 0.4 0.3 45 1 0.1      pressed, moved there, released:
+ *        frames, button, bend
+ *   +10 click 1 2                            where the pointer is: button
+ *        (default 1), count (2: a double-click)
+ *   +10 type "Customer\n" 8                  one character at a time, unevenly,
+ *        about 8 a second (default 10); \n is Enter, \t Tab
+ *   +10 press ctrl+s                         a key: a character, enter, tab,
+ *        esc, backspace, delete, space, left, right, up, down, home, end,
+ *        pageup, pagedown, insert, f1..f12, after ctrl+ shift+ alt+ super+
+ *   +60 wait                                 nothing: a pause before the end
+ *
+ * A path can name a spot inside a surface, for things the app draws
+ * itself (a list row, a node on a canvas): /palette#class 0.5 0.5 is the
+ * middle of whatever the app says "class" is, from hxu_replay_spots.
  */
 typedef void (*hxu_write_fn)(void *ctx, const char *line);   /* one line, no newline */
 void hxu_record_start(hxu *ui, hxu_write_fn write, void *ctx);
@@ -459,6 +482,20 @@ void hxu_record_stop(hxu *ui);
 /* Replay a script (copied). Its events run from the next frame on, as
  * input does. Returns the number of lines that didn't parse. */
 int  hxu_replay(hxu *ui, const char *script);
+/* How a replay runs. REALTIME: a frame in the script is a 60th of a second
+ * of the clock, not one hxu_step. CURSOR: hxui draws the replayed pointer
+ * over everything, with a ring when it presses. STOP_ON_INPUT: the replay
+ * has the pointer (real movement is dropped), and a real press, key or
+ * wheel stops it (that press does nothing else). TUTORIAL: all three.
+ * While it runs the root gets "replay.say" (const char *, "" to clear) for
+ * captions, and "replay.end" when it has finished or been stopped. */
+enum { HXU_REPLAY_REALTIME = 1, HXU_REPLAY_CURSOR = 2, HXU_REPLAY_STOP_ON_INPUT = 4, HXU_REPLAY_TUTORIAL = 7 };
+int  hxu_replay_ex(hxu *ui, const char *script, unsigned flags);
+/* Where a named spot of a surface is now, in its local units: 0 if found.
+ * It may scroll to bring the spot into view. */
+typedef int (*hxu_spot_fn)(hxu_surface *s, const char *name, hxu_rect *r, void *ctx);
+void hxu_replay_spots(hxu *ui, hxu_spot_fn fn, void *ctx);
+void hxu_replay_stop(hxu *ui);            /* lets go of anything held; "replay.end" */
 int  hxu_replaying(const hxu *ui);
 int  hxu_replay_missed(const hxu *ui);   /* events whose surface wasn't found */
 

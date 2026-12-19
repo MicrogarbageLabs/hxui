@@ -245,6 +245,8 @@ void hxu__rec_wheel(hxu *ui, hxu_surface *target, float px, float py, int32_t dx
 void hxu__rec_key(hxu *ui, hxu_evt type, uint32_t key, uint32_t sc, uint16_t mods, int repeat);
 void hxu__rec_text(hxu *ui, const char *utf8);
 void hxu__rec_tick(hxu *ui);       /* the replay's events for this frame */
+void hxu__rec_draw(hxu *ui);       /* the replayed pointer, over the frame (HXU_REPLAY_CURSOR) */
+int  hxu__rec_input(hxu *ui, hxu_evt type);   /* real input during a replay: 1 to drop it */
 void hxu__rec_free(hxu *ui);
 
 /* text.c, for the core */

@@ -443,6 +443,7 @@ static hxu_pointer make_ptr(hxu *ui, float x, float y, int button, uint16_t mods
 }
 
 void hxu__pointer_px(hxu *ui, hxu_evt type, float x, float y, int button, uint16_t mods, int from_replay) {
+    if (!from_replay && hxu__rec_input(ui, type)) return;
     hxu__layout(ui);
     ui->px = x; ui->py = y;
     uint8_t bit = (button >= 1 && button <= 8) ? (uint8_t)(1u << (button - 1)) : 0;
@@ -474,6 +475,7 @@ void hxu__pointer_px(hxu *ui, hxu_evt type, float x, float y, int button, uint16
 }
 
 void hxu__wheel_px(hxu *ui, float x, float y, int32_t dx, int32_t dy, uint16_t mods, int from_replay) {
+    if (!from_replay && hxu__rec_input(ui, HXU_EV_WHEEL)) return;
     hxu__layout(ui);
     hxu_surface *target = ui->capture ? ui->capture : hxu__hit(ui, x, y);
     if (!from_replay) hxu__rec_wheel(ui, target, x, y, dx, dy, mods);
@@ -488,6 +490,7 @@ static hxu_surface *key_target(hxu *ui) {
 }
 
 void hxu__key(hxu *ui, hxu_evt type, uint32_t key, uint32_t sc, uint16_t mods, int repeat, int from_replay) {
+    if (!from_replay && hxu__rec_input(ui, type)) return;
     if (!from_replay) hxu__rec_key(ui, type, key, sc, mods, repeat);
     hxu_surface *t = key_target(ui);
     if (blocked(t)) return;
@@ -497,6 +500,7 @@ void hxu__key(hxu *ui, hxu_evt type, uint32_t key, uint32_t sc, uint16_t mods, i
 
 void hxu__text(hxu *ui, const char *utf8, int from_replay) {
     if (!utf8 || !*utf8) return;
+    if (!from_replay && hxu__rec_input(ui, HXU_EV_TEXT)) return;
     if (!from_replay) hxu__rec_text(ui, utf8);
     hxu_surface *t = key_target(ui);
     if (blocked(t)) return;
@@ -894,6 +898,7 @@ static void render(hxu *ui) {
     ui->gfx->begin(ui, ui->w_px, ui->h_px, ui->desc.background);
     ui->gfx->scissor(ui, NULL);
     draw_content(ui, ui->root, &c);
+    hxu__rec_draw(ui);
     ui->gfx->end(ui);
 }
 

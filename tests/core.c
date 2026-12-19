@@ -8,6 +8,7 @@
 #define _DEFAULT_SOURCE
 #include "hxui.h"
 #include "plat_null.h"
+#include <math.h>
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -457,6 +458,169 @@ static void recorder(void) {
 }
 
 
+/* ---- hand-written replays: tutorials ---------------------------------------- */
+static char said[512];
+static int ended, hovers, nmoves;
+static float mvx[256], mvy[256];
+static int on_tut_root(hxu_surface *s, hxu_event *e) {
+    hxu *ui = hxu_surface_ui(s);
+    if (e->type == hxu_event_id(ui, "replay.say")) {
+        if (strlen(said) + strlen(e->data) + 3 < sizeof said) { strcat(said, "["); strcat(said, e->data); strcat(said, "]"); }
+        return 1;
+    }
+    if (e->type == hxu_event_id(ui, "replay.end")) { ended++; return 1; }
+    if (e->type == HXU_EV_POINTER_MOVE && e->phase == HXU_PHASE_CAPTURE && nmoves < 256) {
+        hxu_pointer *p = e->data;
+        mvx[nmoves] = HXU_TO_DP(p->gx); mvy[nmoves] = HXU_TO_DP(p->gy); nmoves++;
+    }
+    return 0;
+}
+static int hover_tracer(hxu_surface *s, hxu_event *e) {
+    if (e->phase == HXU_PHASE_TARGET && e->type == HXU_EV_POINTER_MOVE && !((hxu_pointer *)e->data)->buttons) hovers++;
+    return tracer(s, e);
+}
+static int count_of(const char *hay, const char *needle) {
+    int n = 0;
+    for (const char *p = hay; (p = strstr(p, needle)); p++) n++;
+    return n;
+}
+/* how far the moves stray from the straight line between the first and last, as a share of its length */
+static float stray(void) {
+    float x0 = mvx[0], y0 = mvy[0], x1 = mvx[nmoves - 1], y1 = mvy[nmoves - 1];
+    float dx = x1 - x0, dy = y1 - y0, len = sqrtf(dx * dx + dy * dy), worst = 0;
+    for (int i = 0; i < nmoves; i++) {
+        float d = fabsf((mvx[i] - x0) * dy - (mvy[i] - y0) * dx) / len;
+        if (d > worst) worst = d;
+    }
+    return worst / len;
+}
+
+/* the canvas's "cell": a fifth of it in from the left, a quarter from the top, 20% x 10% */
+static int spot_fn(hxu_surface *s, const char *name, hxu_rect *r, void *ctx) {
+    (void)ctx;
+    if (strcmp(name, "cell")) return -1;
+    hxu_rect b = hxu_bounds(s);
+    *r = (hxu_rect){ b.w / 5, b.h / 5, b.w / 5, b.h / 10 };
+    return 0;
+}
+
+static void tutorials(void) {
+    /* timing relative to the step before, hover moves, a click where the pointer is,
+       typing a character at a time, a shortcut, captions */
+    hxu *ui = rec_ui(96, 500, 300);
+    hxu_set_handler(hxu_root(ui), on_tut_root);
+    hxu_set_handler(hxu_find(ui, "/canvas"), hover_tracer);
+    trace[0] = said[0] = 0; ended = hovers = 0;
+    int bad = hxu_replay(ui, "# hxui 2\n0 move /canvas 0.5 0.5 10 0\n+0 say \"Hello \\\"you\\\"\"\n+5 click\n"
+                             "+5 type \"ab c\\n\" 30\n+0 press ctrl+s\n+10 say \"\"\n");
+    CHECK(bad == 0, "the tutorial steps parse (%d bad)", bad);
+    int steps = 0, crowded = 0, texts = 0;
+    while (hxu_replaying(ui) && steps < 200) {
+        hxu_step(ui, 0);
+        steps++;
+        int t = count_of(trace, " text ");
+        if (t > texts + 1) crowded++;
+        texts = t;
+    }
+    CHECK(!hxu_replaying(ui) && ended == 1 && hxu_replay_missed(ui) == 0, "finished once, nothing missed (ended %d)", ended);
+    CHECK(hovers == 11, "a hover move a frame, without a press: %d", hovers);
+    CHECK(strstr(trace, "canvas pointer.down 50 50 1|canvas pointer.up 50 50 1|") != NULL, "clicked where the move ended: %s", trace);
+    CHECK(strstr(trace, "canvas text a|canvas text b|canvas text  |canvas text c|canvas key.down 13|canvas key.up 13|"
+                        "canvas key.down 115|canvas key.up 115|") != NULL, "typed, Enter, then ctrl+s: %s", trace);
+    CHECK(!crowded, "one character at a time (%d steps had more)", crowded);
+    CHECK(steps >= 40 && steps <= 60, "the steps follow each other: %d frames", steps);
+    CHECK(!strcmp(said, "[Hello \"you\"][]"), "captions, then cleared: %s", said);
+    hxu_close(ui);
+
+    /* a drag from one surface to another, and the bend */
+    float bent[2];
+    for (int k = 0; k < 2; k++) {
+        ui = rec_ui(96, 500, 300);
+        hxu_set_handler(hxu_root(ui), on_tut_root);
+        trace[0] = 0; nmoves = 0;
+        hxu_replay(ui, k ? "0 move /side 0.5 0.2 1 0\n+0 dragto /canvas 0.8 0.8 20 1 0.3\n"
+                         : "0 move /side 0.5 0.2 1 0\n+0 dragto /canvas 0.8 0.8 20 1 0\n");
+        for (int i = 0; i < 60 && hxu_replaying(ui); i++) hxu_step(ui, 0);
+        CHECK(strstr(trace, "side pointer.down 50 20 1|") && strstr(trace, "side pointer.up"), "dragged from side: %.80s", trace);
+        nmoves -= 2;                                           /* the opening move */
+        memmove(mvx, mvx + 2, sizeof(float) * (size_t)nmoves); memmove(mvy, mvy + 2, sizeof(float) * (size_t)nmoves);
+        bent[k] = stray();
+        hxu_close(ui);
+    }
+    CHECK(bent[0] < 0.01f && bent[1] > 0.12f && bent[1] < 0.18f, "bend 0 is straight, 0.3 bows by ~0.15: %.3f %.3f", bent[0], bent[1]);
+
+    /* tutorial mode: the replay keeps the pointer, a real press or key stops it and does nothing else,
+       and the pointer is drawn over everything */
+    ui = rec_ui(96, 500, 300);
+    hxu_set_handler(hxu_root(ui), on_tut_root);
+    trace[0] = said[0] = 0; ended = 0;
+    hxu_replay_ex(ui, "0 move /canvas 0.2 0.2 5 0\n+0 say \"look\"\n+0 dragto /canvas 0.9 0.9 200\n",
+                  HXU_REPLAY_CURSOR | HXU_REPLAY_STOP_ON_INPUT);
+    for (int i = 0; i < 10; i++) hxu_step(ui, 0);
+    hxu_null_log_clear(ui);
+    hxu_step(ui, 0);
+    hxu_null_log *lg = hxu_null_log_of(ui);
+    int paths = 0;
+    for (int i = 0; i < lg->n; i++) paths += lg->e[i].kind == HXU_NULL_PATH;
+    CHECK(paths >= 2, "the pointer is drawn while it moves: %d paths", paths);
+    hxu_feed_pointer(ui, HXU_EV_POINTER_MOVE, 20, 20, 0, 0);
+    hxu_step(ui, 0);
+    CHECK(hxu_replaying(ui), "a real move doesn't stop it");
+    hxu_feed_pointer(ui, HXU_EV_POINTER_DOWN, 300, 200, 1, 0);
+    CHECK(!hxu_replaying(ui) && ended == 1, "a real press stops it (ended %d)", ended);
+    CHECK(strstr(trace, "canvas pointer.up") != NULL, "what the replay held is let go: %s", trace);
+    size_t at = strlen(trace);
+    hxu_feed_pointer(ui, HXU_EV_POINTER_UP, 300, 200, 1, 0);
+    hxu_step(ui, 0);
+    CHECK(strlen(trace) == at, "the press that stopped it went nowhere: %s", trace + at);
+    CHECK(!strcmp(said, "[look][]"), "its caption is cleared: %s", said);
+    hxu_null_log_clear(ui);
+    hxu_step(ui, 0);
+    hxu_feed_pointer(ui, HXU_EV_POINTER_DOWN, 300, 200, 1, 0);
+    CHECK(strlen(trace) > at, "afterwards, presses go through again");
+    hxu_feed_pointer(ui, HXU_EV_POINTER_UP, 300, 200, 1, 0);
+
+    /* a key stops it too, and the character it would type is dropped */
+    said[0] = 0; ended = 0;
+    hxu_replay_ex(ui, "0 dragto /canvas 0.5 0.5 200\n", HXU_REPLAY_STOP_ON_INPUT);
+    hxu_step(ui, 0); hxu_step(ui, 0);
+    at = strlen(trace);
+    hxu_feed_key(ui, HXU_EV_KEY_DOWN, 'q', 0, 0, 0);
+    hxu_feed_text(ui, "q");
+    hxu_feed_key(ui, HXU_EV_KEY_UP, 'q', 0, 0, 0);
+    CHECK(!hxu_replaying(ui) && ended == 1 && !strstr(trace + at, "text q") && !strstr(trace + at, "key.down 113"),
+          "a key stops it and types nothing: %s", trace + at);
+    hxu_feed_key(ui, HXU_EV_KEY_DOWN, 'w', 0, 0, 0);
+    hxu_feed_text(ui, "w");
+    CHECK(strstr(trace + at, "text w") != NULL, "the next key types: %s", trace + at);
+    hxu_close(ui);
+
+    /* REALTIME: frames are 60ths of a second of the clock */
+    ui = rec_ui(96, 500, 300);
+    uint64_t t0 = hxu_time_us(ui);
+    hxu_replay_ex(ui, "0 wait\n+9 wait\n", HXU_REPLAY_REALTIME);
+    while (hxu_replaying(ui) && hxu_time_us(ui) - t0 < 1000000) hxu_step(ui, 0);   /* the null platform doesn't sleep */
+    uint64_t took = hxu_time_us(ui) - t0;
+    CHECK(!hxu_replaying(ui) && took >= 140000 && took < 400000, "9 frames took 150 ms of the clock: %d ms", (int)(took / 1000));
+    hxu_close(ui);
+
+    /* a spot the app names inside a surface */
+    ui = rec_ui(96, 500, 300);
+    hxu_replay_spots(ui, spot_fn, NULL);
+    trace[0] = 0;
+    hxu_replay(ui, "0 move /canvas#cell 0.5 0.5 1 0\n+0 click\n+0 move /canvas#nowhere 0.5 0.5 1 0\n");
+    for (int i = 0; i < 30 && hxu_replaying(ui); i++) hxu_step(ui, 0);
+    CHECK(strstr(trace, "canvas pointer.down 30 25 1|") != NULL && hxu_replay_missed(ui) == 1,
+          "a click in the middle of a named spot, an unknown one missed (%d): %s", hxu_replay_missed(ui), trace);
+    hxu_close(ui);
+
+    /* lines that don't parse are counted */
+    ui = rec_ui(96, 500, 300);
+    CHECK(hxu_replay(ui, "0 type nope\n0 press ctrl+\n0 click 1 9\n0 say \"open\n+x wait\n0 press f13\n0 wait\n") == 6,
+          "bad tutorial lines are counted");
+    hxu_close(ui);
+}
+
 /* ---- waking at a time, the clipboard without a system one, cursors ------------ */
 static uint64_t woke[8];
 static int nwoke, rearm;
@@ -578,6 +742,7 @@ int main(void) {
     freeing();
     threads();
     recorder();
+    tutorials();
     wake_time();
     clipboard();
     wheel_units();
