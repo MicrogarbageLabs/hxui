@@ -280,19 +280,19 @@ static int setup_capture(hxc_decoder *d) {
         d->ch = f.fmt.pix_mp.height;
         d->vw = (int)f.fmt.pix_mp.width;
         d->vh = (int)f.fmt.pix_mp.height;
-        for (int k = 0; k < f.fmt.pix_mp.num_planes && k < 3; k++) d->bpl[k] = f.fmt.pix_mp.plane_fmt[k].bytesperline;
+        for (int k = 0; k < 3; k++) d->bpl[k] = k < f.fmt.pix_mp.num_planes ? f.fmt.pix_mp.plane_fmt[k].bytesperline : 0;
     } else {
         d->cfmt = f.fmt.pix.pixelformat;
         d->ch = f.fmt.pix.height;
         d->vw = (int)f.fmt.pix.width;
         d->vh = (int)f.fmt.pix.height;
         d->bpl[0] = f.fmt.pix.bytesperline;
-        d->bpl[1] = d->bpl[2] = d->cfmt == V4L2_PIX_FMT_NV12 ? d->bpl[0] : d->bpl[0] / 2;
+        d->bpl[1] = d->bpl[2] = 0;
     }
-    if (d->cfmt == V4L2_PIX_FMT_YUV420M || d->cfmt == V4L2_PIX_FMT_NV12M) {
-        if (!d->mp) return -1;
-        if (d->cfmt == V4L2_PIX_FMT_YUV420M && !d->bpl[1]) d->bpl[1] = d->bpl[2] = d->bpl[0] / 2;
-    }
+    /* a format in one buffer (NV12, I420) has one bytes-per-line, even through the multi-planar API:
+       the chroma rows follow from it */
+    if (!d->bpl[1]) d->bpl[1] = d->bpl[2] = d->cfmt == V4L2_PIX_FMT_NV12 || d->cfmt == V4L2_PIX_FMT_NV12M ? d->bpl[0] : d->bpl[0] / 2;
+    if ((d->cfmt == V4L2_PIX_FMT_YUV420M || d->cfmt == V4L2_PIX_FMT_NV12M) && !d->mp) return -1;
     /* what is shown: the compose rectangle (1080 of 1088 rows, say) */
     struct v4l2_selection s = { .type = V4L2_BUF_TYPE_VIDEO_CAPTURE, .target = V4L2_SEL_TGT_COMPOSE };
     if (xioctl(d->fd, VIDIOC_G_SELECTION, &s) == 0 && s.r.width && s.r.height) {
