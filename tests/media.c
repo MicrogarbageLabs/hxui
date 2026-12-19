@@ -4,6 +4,9 @@
  * the mixer has no lane left for (wall time), video alone, sound alone,
  * closing mid-play, and a decoder error. */
 #define _POSIX_C_SOURCE 200809L
+#define HXTESTS_IMPLEMENTATION
+#define HXTESTS_SUITE "media"
+#include "check.h"
 #include "hxu_media.h"
 
 #include <math.h>
@@ -12,10 +15,8 @@
 #include <string.h>
 #include <time.h>
 
-static int fails, checks;
 static hxmix *g_mix;              /* for watching lane 0's underruns */
 static int64_t g_dry_at = -1;     /* the earliest clock at which lane 0 ran dry */
-#define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
 static uint64_t now_us(void) {
     struct timespec t;
@@ -162,9 +163,41 @@ static int wait_end(hxu_media *m, int ms) {
     return 0;
 }
 
-static void seeking(hxu *ui, hxmix *mix, hxm_out *out) {
+/* ---- the rig: a UI, a mixer with three lanes, its timer output ----------------------------- */
+static hxu *ui;
+static hxmix *mix;
+static hxm_out *out;
+
+static void rig_open(void) {
+    ui = hxu_open(&(hxu_desc){ .title = "media", .width = HXU_DP(320), .height = HXU_DP(240) });
+    hxm_config cfg;
+    hxm_config_default(&cfg, RATE);
+    cfg.streams = 3;
+    mix = hxm_create(&cfg);
+    out = mix ? hxm_out_start(mix, 0) : NULL;
+}
+static int rig(void) {
+    rig_open();
+    SETUP(ui && mix && out, "set up");
+    return 1;
+}
+static void rig_close(void) {
+    if (out) hxm_out_stop(out);
+    if (mix) hxm_destroy(mix);
+    if (ui) hxu_close(ui);
+    ui = NULL; mix = NULL; out = NULL;
+}
+
+HXTEST(sets_up) {
+    rig_open();
+    CHECK(ui && mix && out, "set up");
+    rig_close();
+}
+
+/* pause: the clock and the picture stop; resuming carries on from there */
+HXTEST(pause_and_resume) {
+    rig();
     watch w;
-    /* pause: the clock and the picture stop; resuming carries on from there */
     {
         hxu_media_decoder d = fake_dec(1, 1, 1000);
         hxu_media *m = hxu_media_open(ui, &d, &(hxu_media_desc){ .mix = mix, .out = out });
@@ -188,7 +221,14 @@ static void seeking(hxu *ui, hxmix *mix, hxm_out *out) {
         CHECK(left > 0.55 && left < 0.95, "the rest took its length: %.2f s for %.2f", left, (1000000 - c0) / 1e6);
         hxu_media_close(m);
     }
-    /* seek forward while playing: lands exactly, then plays in sync and ends on time */
+    rig_close();
+}
+
+/* seek forward while playing: lands exactly, then plays in sync and ends on time; after the end,
+   while paused, and 25 at once */
+HXTEST(seeking) {
+    rig();
+    watch w;
     {
         hxu_media_decoder d = fake_dec(1, 1, 4000);
         hxu_media *m = hxu_media_open(ui, &d, &(hxu_media_desc){ .mix = mix, .out = out });
@@ -232,7 +272,13 @@ static void seeking(hxu *ui, hxmix *mix, hxm_out *out) {
               (long long)w.lo, (long long)w.hi);
         hxu_media_close(m);
     }
-    /* pictures alone: seeking and pausing on wall time */
+    rig_close();
+}
+
+/* pictures alone: seeking and pausing on wall time */
+HXTEST(video_alone_seeks_and_pauses) {
+    rig();
+    watch w;
     {
         hxu_media_decoder d = fake_dec(0, 1, 3000);
         hxu_media *m = hxu_media_open(ui, &d, &(hxu_media_desc){ .mix = mix, .out = out });
@@ -248,7 +294,12 @@ static void seeking(hxu *ui, hxmix *mix, hxm_out *out) {
         CHECK(wait_end(m, 3000) == 1, "video alone: ends");
         hxu_media_close(m);
     }
-    /* a decoder that can't seek says so */
+    rig_close();
+}
+
+/* a decoder that can't seek says so */
+HXTEST(no_seek_in_the_decoder) {
+    rig();
     {
         hxu_media_decoder d = fake_dec(1, 1, 300);
         d.seek = NULL;
@@ -256,19 +307,14 @@ static void seeking(hxu *ui, hxmix *mix, hxm_out *out) {
         CHECK(hxu_media_seek(m, 100000) == -1, "no seek in the decoder: -1");
         hxu_media_close(m);
     }
+    rig_close();
 }
 
-int main(void) {
-    hxu *ui = hxu_open(&(hxu_desc){ .title = "media", .width = HXU_DP(320), .height = HXU_DP(240) });
-    hxm_config cfg;
-    hxm_config_default(&cfg, RATE);
-    cfg.streams = 3;
-    hxmix *mix = hxm_create(&cfg);
-    hxm_out *out = hxm_out_start(mix, 0);
+/* one player, sound and pictures, 1.2 s */
+HXTEST(one_player_keeps_to_the_sound) {
+    rig();
     g_mix = mix;
-    CHECK(ui && mix && out, "set up");
-
-    /* one player, sound and pictures, 1.2 s */
+    g_dry_at = -1;
     {
         hxu_media_decoder d = fake_dec(1, 1, 1200);
         hxu_media *m = hxu_media_open(ui, &d, &(hxu_media_desc){ .mix = mix, .out = out });
@@ -286,8 +332,12 @@ int main(void) {
         g_mix = NULL;
         hxu_media_close(m);
     }
+    rig_close();
+}
 
-    /* four at once: three get the mixer's lanes, the fourth plays its pictures on wall time */
+/* four at once: three get the mixer's lanes, the fourth plays its pictures on wall time */
+HXTEST(four_players_three_lanes) {
+    rig();
     {
         hxu_media *m[4];
         int lens[4] = { 800, 1000, 600, 700 };
@@ -308,8 +358,12 @@ int main(void) {
         }
         for (int i = 0; i < 4; i++) hxu_media_close(m[i]);
     }
+    rig_close();
+}
 
-    /* pictures alone, on wall time, as YUV this time */
+/* pictures alone, on wall time, as YUV this time */
+HXTEST(video_alone_as_yuv) {
+    rig();
     {
         hxu_media_decoder d = fake_dec(0, 1, 600);
         ((fake *)d.self)->yuv = 1;
@@ -321,8 +375,12 @@ int main(void) {
         CHECK(r.pictures >= 14 && r.worst_lag < 50000, "video alone: %d pictures, lag %lld", r.pictures, (long long)r.worst_lag);
         hxu_media_close(m);
     }
+    rig_close();
+}
 
-    /* sound alone: no picture, still ends when it's been heard */
+/* sound alone: no picture, still ends when it's been heard */
+HXTEST(sound_alone) {
+    rig();
     {
         hxu_media_decoder d = fake_dec(1, 0, 500);
         hxu_media *m = hxu_media_open(ui, &d, &(hxu_media_desc){ .mix = mix, .out = out });
@@ -332,8 +390,12 @@ int main(void) {
         CHECK(r.ended == 1 && r.took_us > 400000 && r.took_us < 900000, "sound alone: ends after %.2f s", r.took_us / 1e6);
         hxu_media_close(m);
     }
+    rig_close();
+}
 
-    /* closed while playing: returns at once and frees everything (ASan checks) */
+/* closed while playing: returns at once and frees everything (ASan checks) */
+HXTEST(closed_mid_play) {
+    rig();
     {
         hxu_media_decoder d = fake_dec(1, 1, 5000);
         hxu_media *m = hxu_media_open(ui, &d, &(hxu_media_desc){ .mix = mix, .out = out });
@@ -343,8 +405,12 @@ int main(void) {
         hxu_media_close(m);
         CHECK(now_us() - t < 200000, "close mid-play takes %.0f ms", (now_us() - t) / 1e3);
     }
+    rig_close();
+}
 
-    /* a decoder error ends it with -1 */
+/* a decoder error ends it with -1 */
+HXTEST(a_decoder_error_ends_it) {
+    rig();
     {
         hxu_media_decoder d = fake_dec(1, 1, 5000);
         ((fake *)d.self)->fail_at = 20;
@@ -355,10 +421,7 @@ int main(void) {
         hxu_media_close(m);
     }
 
-    seeking(ui, mix, out);
-    hxm_out_stop(out);
-    hxm_destroy(mix);
-    hxu_close(ui);
-    printf(fails ? "media: %d of %d FAILED\n" : "media: %d checks ok\n", fails ? fails : checks, checks);
-    return fails != 0;
+    rig_close();
 }
+
+HXTESTS_MAIN()

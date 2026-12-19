@@ -2,23 +2,32 @@
  * white flashes and 1 kHz beeps start together, and check the adapter
  * gives each flash and its beep the same time.
  *
- *   ffmpeg sync.mp4 [rgba] [packs-dir]   YUV pictures, or RGBA; decoded by FFmpeg, or by the codec
- *                                        packs in packs-dir (make test-ffmpeg makes the clip)
+ * Four tests: YUV pictures or RGBA, decoded by FFmpeg or by the codec packs
+ * (HXU_TEST_PACKS, or the directory the Makefile built in: TEST_PACKS). The
+ * clip is build/sync.mp4, from the repository's top, where hxci runs the
+ * tests; make test-ffmpeg makes it. Without it, or without packs, the tests
+ * pass with a note.
  */
+#define _POSIX_C_SOURCE 200809L
+#define HXTESTS_IMPLEMENTATION
+#define HXTESTS_SUITE "ffmpeg"
+#include "check.h"
 #include "hxu_ffmpeg.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
-static int fails, checks;
-#define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+#ifndef TEST_PACKS
+#define TEST_PACKS "build/packs/linux-x86_64"
+#endif
+#define CLIP "build/sync.mp4"
 
 /* the adapter hands GPU pictures to hxu_media, which this test leaves out: it never asks for them */
 void hxu_media_emit_gpu(void *ctx, hxu_gpu_picture *p, int64_t pts) {
     (void)ctx; (void)pts;
-    fails++;
-    printf("FAIL: a GPU picture, unasked\n");
+    CHECK(p == NULL, "a GPU picture, unasked");
     if (p->release) p->release(p);
 }
 int hxu_media_gpu_refused(void *ctx) { (void)ctx; return 0; }
@@ -60,13 +69,20 @@ static void on_pic(void *ctx, const uint8_t *const pl[3], const int st[3], int64
     frames_seen++;
 }
 
-int main(int argc, char **argv) {
-    if (argc < 2) { printf("usage: ffmpeg clip\n"); return 2; }
+static void run(int rgba, int use_packs) {
+    const char *packs = NULL;
+    if (access(CLIP, R_OK)) { hxtests_note("no %s (make test-ffmpeg makes it): skipped", CLIP); return; }
+    if (use_packs) {
+        packs = getenv("HXU_TEST_PACKS") ? getenv("HXU_TEST_PACKS") : TEST_PACKS;
+        char list[1024];
+        snprintf(list, sizeof list, "%s/packs.txt", packs);
+        if (access(list, R_OK)) { hxtests_note("no packs built in %s: skipped", packs); return; }
+    }
+    nb = nf = 0; bright = 0; last_loud = -1000000; last_v = -1; frames_seen = 0; apos = -1; v_backwards = 0;
     hxu_media_decoder d;
-    int rgba = argc > 2 && !strcmp(argv[2], "rgba");
-    const char *packs = argc > 2 + rgba ? argv[2 + rgba] : NULL;
-    CHECK(hxu_ffmpeg_open(&d, argv[1], &(hxu_ffmpeg_opts){ .rgba = rgba, .packs = packs }) == 0, "opens %s", argv[1]);
-    if (fails) return 1;
+    int opened = hxu_ffmpeg_open(&d, CLIP, &(hxu_ffmpeg_opts){ .rgba = rgba, .packs = packs }) == 0;
+    CHECK(opened, "opens %s", CLIP);
+    if (!opened) return;
     rate = d.info.rate;
     ch = d.info.channels;
     CHECK(rate == 48000 && ch == 2 && d.info.width == 640 && d.info.height == 360, "info: %u Hz x %d, %dx%d",
@@ -88,7 +104,7 @@ int main(int argc, char **argv) {
     CHECK(nb == 4 && nf == 4, "4 beeps (%d) and 4 flashes (%d)", nb, nf);
     for (int i = 0; i < nb && i < nf; i++) {
         int64_t want = 500000 + (int64_t)i * 1000000;
-        printf("  beep %.4f s, flash %.4f s\n", beeps[i] / 1e6, flashes[i] / 1e6);
+        hxtests_note("beep %.4f s, flash %.4f s", beeps[i] / 1e6, flashes[i] / 1e6);
         CHECK(llabs(beeps[i] - want) < 2000, "beep %d at %.4f s, wants %.4f", i, beeps[i] / 1e6, want / 1e6);
         CHECK(llabs(flashes[i] - want) < 17000, "flash %d at %.4f s, wants %.4f (within half a frame)", i, flashes[i] / 1e6, want / 1e6);
     }
@@ -112,7 +128,14 @@ int main(int argc, char **argv) {
         if (beeps[i] > 2400000 && llabs(beeps[i] - flashes[j]) < 17000) got++;
     CHECK(got == 2, "after the seek, the beeps at 2.5 and 3.5 s meet their flashes (%d of 2; %d beeps, %d flashes)", got, nb, nf);
     d.close(d.self);
-    printf(fails ? "ffmpeg (%s%s): %d of %d FAILED\n" : "ffmpeg (%s%s): %d checks ok\n", rgba ? "rgba" : "yuv",
-           packs ? ", packs" : "", fails ? fails : checks, checks);
-    return fails != 0;
 }
+
+#define FF_INPUTS "build/sync.mp4"
+#define PACK_INPUTS FF_INPUTS, "build/packs/*/hxc_basic.so", "build/packs/*/hxc_hw.so", "build/packs/*/packs.txt"
+
+HXTEST(yuv_by_ffmpeg, .inputs = { FF_INPUTS }) { run(0, 0); }
+HXTEST(rgba_by_ffmpeg, .inputs = { FF_INPUTS }) { run(1, 0); }
+HXTEST(yuv_by_the_packs, .inputs = { PACK_INPUTS }) { run(0, 1); }
+HXTEST(rgba_by_the_packs, .inputs = { PACK_INPUTS }) { run(1, 1); }
+
+HXTESTS_MAIN()

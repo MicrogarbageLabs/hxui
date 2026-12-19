@@ -6,14 +6,20 @@
  *  descriptor left open. Needs a display, a hardware decoder and its pack:
  *  the hw pack (VAAPI) on a PC, the V4L2 pack on a Pi.
  *
- *    gpu packs-dir clip...     e.g. gpu build/packs/linux-x86_64 h264.mp4 hevc10.mp4
+ *  One test a clip: build/gpu-h264.mp4 and build/gpu-hevc10.mp4 (make
+ *  test-gpu makes them), decoded by the packs in HXU_TEST_PACKS or, without
+ *  it, the directory the Makefile built in (TEST_PACKS). Paths are from the
+ *  repository's top, where hxci runs the tests.
  *
- *  Skips (and passes) when the window can't take GPU pictures or the GPU
- *  can't decode the clip.
+ *  Passes with a note when there's no display, the window can't take GPU
+ *  pictures, or the clip isn't there (a Pi decodes H.264 only).
  *
  *  Public domain (CC0). No warranty.
  * ============================================================ */
 #define _DEFAULT_SOURCE
+#define HXTESTS_IMPLEMENTATION
+#define HXTESTS_SUITE "gpu"
+#include "check.h"
 #include "hxui.h"
 #include "hxc_pack.h"
 
@@ -22,9 +28,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
-static int fails, checks;
-#define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+#ifndef TEST_PACKS
+#define TEST_PACKS "build/packs/linux-x86_64"
+#endif
+
+HXUI_TESTS_NO_LEAK_CHECK
 
 static int open_fds(void) {
     DIR *d = opendir("/proc/self/fd");
@@ -174,7 +184,7 @@ static void run(hxu *ui, const char *dir, const char *clip) {
     while (qn > 0) { qn--; q[qn]->release(q[qn]); }
     double mean = mean_n ? mean_sum / (double)mean_n : 0;
     int deep = par->format == AV_PIX_FMT_YUV420P10LE;
-    printf("  %s: %s %dx%d%s, %d frames, %d from the GPU as they are, %d compared: worst %d, mean %.3f, %d px off by more than 2\n",
+    hxtests_note("%s: %s %dx%d%s, %d frames, %d from the GPU as they are, %d compared: worst %d, mean %.3f, %d px off by more than 2",
            clip, p.codec, w, h, deep ? " 10-bit" : "", frames, gpu_frames, compared, worst, mean, over_total);
     CHECK(gpu_frames == frames && frames > 0, "%s: every picture stayed on the GPU (%d of %d)", clip, gpu_frames, frames);
     CHECK(copied_on_gpu == frames, "%s: the copies were decoded on the GPU too (%d)", clip, copied_on_gpu);
@@ -192,22 +202,33 @@ static void run(hxu *ui, const char *dir, const char *clip) {
     avformat_close_input(&fc);
 }
 
-int main(int argc, char **argv) {
-    if (argc < 3) { fprintf(stderr, "usage: gpu packs-dir clip...\n"); return 2; }
+static void clip_test(const char *clip) {
+    const char *dir = getenv("HXU_TEST_PACKS") ? getenv("HXU_TEST_PACKS") : TEST_PACKS;
+    if (access(clip, R_OK)) { hxtests_note("no %s: skipped", clip); return; }
     hxu *ui = hxu_open(&(hxu_desc){ .title = "gpu", .width = HXU_DP(320), .height = HXU_DP(180) });
-    if (!ui) { printf("gpu: no display: skipped\n"); return 0; }
+    if (!ui) { hxtests_note("no display: skipped"); return; }
     hxu_set_draw(hxu_root(ui), draw);
     if (!(hxu_gpu_pictures(ui) & HXU_GPU_DMABUF)) {
-        printf("gpu: this window can't take GPU pictures (EGL DMA-BUF import): skipped\n");
+        hxtests_note("this window can't take GPU pictures (EGL DMA-BUF import): skipped");
         hxu_close(ui);
-        return 0;
+        return;
     }
     for (int i = 0; i < 3; i++) hxu_step(ui, 0);
     int fd0 = open_fds();
-    for (int i = 2; i < argc; i++) run(ui, argv[1], argv[i]);
+    run(ui, dir, clip);
     int fd1 = open_fds();
     CHECK(fd1 <= fd0 + 2, "no file descriptors left open (%d before, %d after)", fd0, fd1);   /* +2: the VA drivers' own */
     hxu_close(ui);
-    printf(fails ? "gpu: %d of %d FAILED\n" : "gpu: %d checks ok\n", fails ? fails : checks, checks);
-    return fails != 0;
 }
+
+#define GPU_INPUTS "build/packs/*/hxc_hw.so", "build/packs/*/hxc_v4l2.so", "build/packs/*/packs.txt"
+
+HXTEST(h264_zero_copy_matches_copies, .lock = "gpu", .inputs = { "build/gpu-h264.mp4", GPU_INPUTS }) {
+    clip_test("build/gpu-h264.mp4");
+}
+
+HXTEST(hevc10_zero_copy_matches_copies, .lock = "gpu", .inputs = { "build/gpu-hevc10.mp4", GPU_INPUTS }) {
+    clip_test("build/gpu-hevc10.mp4");
+}
+
+HXTESTS_MAIN()

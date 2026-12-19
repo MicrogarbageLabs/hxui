@@ -4,27 +4,32 @@
 # -ldl -lpthread -lm. This builds the tests and the demo.
 #
 #   make            tests, then the demo
-#   make test       core, text, shapes (headless, sanitized), gl and shapes_gl (need a display),
-#                   media (needs hxmix: HXMIX=../hxmix by default)
-#   make tsan       core under ThreadSanitizer
+#   make test       core, text, shapes, media, audio (headless) and gl, shapes_gl (need a display; without
+#                   one they pass with a note), sanitized, run by hxci (HXCI=../hxci: built into build/hxci).
+#                   media and audio need hxmix (HXMIX=../hxmix). HXCI_ARGS adds options: --affected (only
+#                   what changed files reach, from the compilers' depfiles), -j N, --junit FILE
+#   make test-alone the same test binaries without hxci: each runs its tests in one process, in order.
+#                   Any build/tests/run_tests_* also runs alone: --list, or test names to run just those
+#   make tsan       core, media and audio under ThreadSanitizer
 #   make demo       examples/demo on X11 + GLES2   (./build/demo)
 #   make vector     examples/vector: shapes, paths and gradients, animated (./build/vector)
 #   make shaped     examples/shaped: a round clock in a transparent window (./build/shaped)
 #   make test-transparent  a transparent window on this desktop: what shows through, what
-#                   clicks reach (needs a compositor and the ffmpeg command)
+#                   clicks reach (needs a compositor and the ffmpeg command); by hxci
 #   make kms        examples/demo full screen on DRM/KMS (./build/demo_kms, from a console)
-#   make test-kms   the GPU test through the KMS platform, offscreen on the render node
+#   make test-kms   the GPU tests through the KMS platform, offscreen on the render node
 #   make win        the demo and the GPU test for Windows (MinGW-w64; from Linux it
 #                   cross-compiles, on Windows under MSYS2 use: make win WIN_CC=gcc)
-#   make test-desktop-gl  the GPU test on desktop OpenGL here: the path Windows takes
+#   make test-desktop-gl  the GPU tests on desktop OpenGL here: the path Windows takes
 #   make player     examples/player: hxu_media + FFmpeg + hxmix on X11 (./build/player file-or-url ...)
 #   make player-win the player for Windows, in build/player-win/ with the FFmpeg DLLs it needs:
 #                   copy the folder over. Needs an FFmpeg Windows shared build (with MinGW .dll.a
 #                   import libs, e.g. FFmpeg-Builds' win64-lgpl-shared) at FFMPEG_WIN=../ffmpeg-win64
-#   make test-ffmpeg  the FFmpeg adapter's timing on a generated flash/beep clip, then the
+#   make test-ffmpeg  the FFmpeg adapter's timing on a generated flash/beep clip (by hxci), then the
 #                   player's own self-test on it (needs the ffmpeg command and a display)
+#   make test-gpu   zero-copy video: the hw pack's pictures from the GPU against copies (VAAPI); by hxci
 #   make test-v4l2  the V4L2 pack (the Pi's decoder) against the kernel's vicodec test driver:
-#                   copied and zero-copy pictures, seeking, a size change (sudo modprobe vicodec)
+#                   copied and zero-copy pictures, seeking, a size change (sudo modprobe vicodec); by hxci
 #   make size       code size per file at -Os
 #   make test-sdl3  the GPU tests (gl, shapes_gl) on SDL 3 + SDL_GPU, and sdl3_embed: hxui inside an
 #                   SDL program's own frame. Needs SDL 3 (pkg-config sdl3, or set SDL3_CFLAGS and
@@ -49,49 +54,89 @@ SDL3_CFLAGS ?= $(shell pkg-config --cflags sdl3 2>/dev/null)
 SDL3_LIBS   ?= $(shell pkg-config --libs sdl3 2>/dev/null)
 SDL3   := src/plat_sdl3.c src/gfx_sdlgpu.c
 MIX    := -I$(HXMIX)/include $(HXMIX)/src/hxmix.c $(HXMIX)/src/hxm_wav.c src/hxu_audio.c
+HXCI   ?= ../hxci
+TINC   := $(INC) -I$(HXCI)/include
+PACKDIR ?= $(B)/packs/linux-$(shell uname -m)
 
 all: test demo
 
 $(B):
 	mkdir -p $(B)
 
-$(B)/core: tests/core.c $(CORE) src/plat_null.c src/*.h include/hxui.h | $(B)
-	$(CC) $(WARN) $(SAN) $(INC) tests/core.c $(CORE) src/plat_null.c -lpthread -lm -o $@
+# ---- the tests: hxtests binaries (hxci's harness), build/tests/run_tests_<suite> -------------
+# Each suite's objects go in build/tests/obj/<suite>/ (a source from ../ as _up/), compiled with
+# -MD: each depfile names its object and its test binary, so `hxci run --affected` knows which
+# sources reach which binary, and make which objects to rebuild.
+T        := $(B)/tests
+MIXSRC   := $(HXMIX)/src/hxmix.c $(HXMIX)/src/hxm_wav.c src/hxu_audio.c $(HXMIX)/out/hxm_out_null.c
+FFMPEG   := -lavformat -lavcodec -lswresample -lswscale -lavutil
+TEST_SUITES := core text shapes media audio gl shapes_gl    # make test
+MORE_SUITES := gpu ffmpeg v4l2 transparent                  # their own targets: clips, packs, a driver, a compositor
 
-$(B)/text: tests/text.c $(CORE) src/plat_null.c src/*.h include/hxui.h | $(B)
-	$(CC) $(WARN) $(SAN) $(INC) tests/text.c $(CORE) src/plat_null.c -lpthread -lm -o $@
+SRC_core        := tests/core.c $(CORE) src/plat_null.c
+SRC_text        := tests/text.c $(CORE) src/plat_null.c
+SRC_shapes      := tests/shapes.c $(CORE) src/plat_null.c
+SRC_media       := tests/media.c src/hxu_media.c $(CORE) src/plat_null.c $(MIXSRC)
+SRC_audio       := tests/audio.c src/hxu_media.c $(CORE) src/plat_null.c $(MIXSRC)
+SRC_gl          := tests/gl.c $(CORE) $(X11)
+SRC_shapes_gl   := tests/shapes_gl.c $(CORE) $(X11)
+SRC_gpu         := tests/gpu.c media/hxc_load.c $(CORE) $(X11)
+SRC_ffmpeg      := tests/ffmpeg.c media/hxu_ffmpeg.c media/hxc_load.c
+SRC_v4l2        := tests/v4l2.c media/hxc_load.c $(CORE) $(X11)
+SRC_transparent := tests/transparent.c $(CORE) $(X11)
 
-$(B)/gl: tests/gl.c $(CORE) $(X11) src/*.h include/hxui.h | $(B)
-	$(CC) $(WARN) $(SAN) $(INC) tests/gl.c $(CORE) $(X11) -ldl -lpthread -lm -o $@
+TFLAGS_media    := -I$(HXMIX)/include
+TFLAGS_audio    := -I$(HXMIX)/include
+TFLAGS_gpu      = -Imedia -DTEST_PACKS='"$(PACKDIR)"'
+TFLAGS_ffmpeg   = -Imedia -I$(HXMIX)/include -DTEST_PACKS='"$(PACKDIR)"'
+TFLAGS_v4l2     = -Imedia -DWITH_HXUI -DTEST_PACKS='"$(PACKDIR)"'
 
-$(B)/media: tests/media.c src/hxu_media.c include/hxu_media.h $(CORE) src/plat_null.c | $(B)
-	$(CC) $(WARN) $(SAN) $(INC) tests/media.c src/hxu_media.c $(CORE) src/plat_null.c $(MIX) $(HXMIX)/out/hxm_out_null.c -lpthread -lm -o $@
+LIBS_core        := -lpthread -lm
+LIBS_text        := -lpthread -lm
+LIBS_shapes      := -lpthread -lm
+LIBS_media       := -lpthread -lm
+LIBS_audio       := -lpthread -lm
+LIBS_gl          := -ldl -lpthread -lm
+LIBS_shapes_gl   := -ldl -lpthread -lm
+LIBS_gpu         := -lavformat -lavcodec -lavutil -ldl -lpthread -lm
+LIBS_ffmpeg      := $(FFMPEG) -ldl -lpthread
+LIBS_v4l2        := -ldl -lpthread -lm
+LIBS_transparent := -ldl -lpthread -lm
 
-$(B)/audio: tests/audio.c src/hxu_audio.c include/hxu_audio.h src/hxu_media.c $(CORE) src/plat_null.c | $(B)
-	$(CC) $(WARN) $(SAN) $(INC) tests/audio.c src/hxu_media.c $(CORE) src/plat_null.c $(MIX) $(HXMIX)/out/hxm_out_null.c -lpthread -lm -o $@
+test_objs  = $(patsubst %.c,$(T)/obj/$1/%.o,$(subst ../,_up/,$(SRC_$1)))
+obj_suite  = $(firstword $(subst /, ,$(patsubst $(T)/obj/%,%,$1)))
+obj_source = $(subst _up/,../,$(patsubst $(T)/obj/$(call obj_suite,$1)/%.o,%.c,$1))
 
-$(B)/shapes: tests/shapes.c tests/shapes.h $(CORE) src/plat_null.c src/*.h include/hxui.h | $(B)
-	$(CC) $(WARN) $(SAN) $(INC) tests/shapes.c $(CORE) src/plat_null.c -lpthread -lm -o $@
+$(foreach t,$(TEST_SUITES) $(MORE_SUITES),$(eval $(T)/run_tests_$(t): $(call test_objs,$(t))))
+$(T)/run_tests_%:
+	$(CC) $(SAN) $(filter %.o,$^) $(LIBS_$*) -o $@
 
-$(B)/shapes_gl: tests/shapes_gl.c tests/shapes.h $(CORE) $(X11) src/*.h include/hxui.h | $(B)
-	$(CC) $(WARN) $(SAN) $(INC) tests/shapes_gl.c $(CORE) $(X11) -ldl -lpthread -lm -o $@
+.SECONDEXPANSION:
+$(T)/obj/%.o: $$(call obj_source,$$@)
+	@mkdir -p $(@D)
+	$(CC) $(WARN) $(SAN) $(TINC) $(TFLAGS_$(call obj_suite,$@)) -MD -MP -MT $@ -MT $(T)/run_tests_$(call obj_suite,$@) -c $< -o $@
 
-test: $(B)/core $(B)/text $(B)/shapes $(B)/gl $(B)/shapes_gl $(B)/media $(B)/audio
-	$(B)/core
-	$(B)/text
-	$(B)/shapes
-	$(B)/media
-	$(B)/audio
-	ASAN_OPTIONS=detect_leaks=0 $(B)/gl      # the GL driver's own allocations aren't ours
-	ASAN_OPTIONS=detect_leaks=0 $(B)/shapes_gl
+-include $(foreach t,$(TEST_SUITES) $(MORE_SUITES),$(patsubst %.o,%.d,$(call test_objs,$(t))))
 
-# setarch -R: newer kernels randomise mmap more than TSan accepts
+# hxci itself, from its sources (its own ./build.sh also runs its self-tests)
+HXCI_SRC := $(filter-out $(HXCI)/src/plat_win32.c,$(wildcard $(HXCI)/src/*.c))
+$(B)/hxci: $(HXCI_SRC) | $(B)
+	@test -n "$(HXCI_SRC)" || { echo "hxci not found at $(HXCI): clone it there, or set HXCI=path (make test-alone runs without it)"; exit 1; }
+	$(CC) -std=c99 -O2 -I$(HXCI)/include $(HXCI_SRC) -pthread -o $@
+
+test: $(TEST_SUITES:%=$(T)/run_tests_%) $(B)/hxci
+	$(B)/hxci run $(TEST_SUITES:%=%/) $(HXCI_ARGS)
+
+test-alone: $(TEST_SUITES:%=$(T)/run_tests_%)
+	@for t in $(TEST_SUITES); do echo "== $$t"; $(T)/run_tests_$$t || exit 1; done
+
+# setarch -R: newer kernels randomise mmap more than TSan accepts. Each runs its tests in one process.
 tsan: | $(B)
-	$(CC) $(WARN) -O1 -g -fsanitize=thread $(INC) tests/core.c $(CORE) src/plat_null.c -lpthread -lm -o $(B)/core_tsan
+	$(CC) $(WARN) -O1 -g -fsanitize=thread $(TINC) tests/core.c $(CORE) src/plat_null.c -lpthread -lm -o $(B)/core_tsan
 	setarch -R $(B)/core_tsan
-	$(CC) $(WARN) -O1 -g -fsanitize=thread $(INC) tests/media.c src/hxu_media.c $(CORE) src/plat_null.c $(MIX) $(HXMIX)/out/hxm_out_null.c -lpthread -lm -o $(B)/media_tsan
+	$(CC) $(WARN) -O1 -g -fsanitize=thread $(TINC) tests/media.c src/hxu_media.c $(CORE) src/plat_null.c $(MIX) $(HXMIX)/out/hxm_out_null.c -lpthread -lm -o $(B)/media_tsan
 	setarch -R $(B)/media_tsan
-	$(CC) $(WARN) -O1 -g -fsanitize=thread $(INC) tests/audio.c src/hxu_media.c $(CORE) src/plat_null.c $(MIX) $(HXMIX)/out/hxm_out_null.c -lpthread -lm -o $(B)/audio_tsan
+	$(CC) $(WARN) -O1 -g -fsanitize=thread $(TINC) tests/audio.c src/hxu_media.c $(CORE) src/plat_null.c $(MIX) $(HXMIX)/out/hxm_out_null.c -lpthread -lm -o $(B)/audio_tsan
 	setarch -R $(B)/audio_tsan
 
 demo: | $(B)
@@ -101,20 +146,20 @@ demo: | $(B)
 shaped: | $(B)
 	$(CC) $(WARN) $(CFLAGS) $(INC) examples/shaped.c $(CORE) $(X11) -ldl -lpthread -lm -o $(B)/shaped
 
-test-transparent: | $(B)
-	$(CC) $(WARN) $(SAN) $(INC) tests/transparent.c $(CORE) $(X11) -ldl -lpthread -lm -o $(B)/transparent
-	ASAN_OPTIONS=detect_leaks=0 $(B)/transparent
+test-transparent: $(T)/run_tests_transparent $(B)/hxci
+	$(B)/hxci run transparent/ $(HXCI_ARGS)
 
 kms: | $(B)
 	$(CC) $(WARN) $(CFLAGS) $(INC) examples/demo.c $(CORE) $(KMS) $(MIX) $(HXMIX)/out/hxm_out_alsa.c -ldl -lpthread -lm -o $(B)/demo_kms
 
+# the same test sources on another platform: their binaries run alone (no hxci: its result cache
+# would take them for the X11 builds' results)
 test-kms: | $(B)
-	$(CC) $(WARN) $(SAN) $(INC) tests/gl.c $(CORE) $(KMS) -ldl -lpthread -lm -o $(B)/gl_kms
-	HXU_KMS_OFFSCREEN=1 ASAN_OPTIONS=detect_leaks=0 $(B)/gl_kms
-	$(CC) $(WARN) $(SAN) $(INC) tests/shapes_gl.c $(CORE) $(KMS) -ldl -lpthread -lm -o $(B)/shapes_kms
-	HXU_KMS_OFFSCREEN=1 ASAN_OPTIONS=detect_leaks=0 $(B)/shapes_kms
+	$(CC) $(WARN) $(SAN) $(TINC) tests/gl.c $(CORE) $(KMS) -ldl -lpthread -lm -o $(B)/gl_kms
+	HXU_KMS_OFFSCREEN=1 $(B)/gl_kms
+	$(CC) $(WARN) $(SAN) $(TINC) tests/shapes_gl.c $(CORE) $(KMS) -ldl -lpthread -lm -o $(B)/shapes_kms
+	HXU_KMS_OFFSCREEN=1 $(B)/shapes_kms
 
-FFMPEG := -lavformat -lavcodec -lswresample -lswscale -lavutil
 player: | $(B)
 	$(CC) $(WARN) $(CFLAGS) $(INC) -Imedia examples/player.c media/hxu_ffmpeg.c media/hxc_load.c src/hxu_media.c $(CORE) $(X11) \
 		$(MIX) $(HXMIX)/out/hxm_out_alsa.c $(FFMPEG) -ldl -lpthread -lm -o $(B)/player
@@ -124,15 +169,12 @@ $(B)/sync.mp4: | $(B)
 		-f lavfi -i "aevalsrc='if(gte(t,0.5)*lt(mod(t-0.5,1),0.05),0.5*sin(2*PI*1000*t),0)':s=48000:d=4,aformat=channel_layouts=stereo" \
 		-c:v libx264 -bf 3 -pix_fmt yuv420p -c:a aac -b:a 128k -shortest $@
 
-test-ffmpeg: $(B)/sync.mp4 player
-	$(CC) $(WARN) $(SAN) $(INC) -Imedia -I$(HXMIX)/include tests/ffmpeg.c media/hxu_ffmpeg.c media/hxc_load.c $(FFMPEG) -ldl -lpthread -o $(B)/ffmpeg
-	$(B)/ffmpeg $(B)/sync.mp4
-	$(B)/ffmpeg $(B)/sync.mp4 rgba
+# the adapter's four tests (FFmpeg and the packs, YUV and RGBA) by hxci, then the player's self-tests
+test-ffmpeg: $(B)/sync.mp4 player $(T)/run_tests_ffmpeg $(B)/hxci
+	$(B)/hxci run ffmpeg/ $(HXCI_ARGS)
 	$(B)/player --selftest $(B)/sync.mp4
 	$(B)/player --selftest --rgba $(B)/sync.mp4
 	@test -f $(B)/packs/linux-x86_64/packs.txt || { echo "no packs built: make -C packs packs.txt, then the packs runs"; exit 1; }
-	$(B)/ffmpeg $(B)/sync.mp4 $(B)/packs/linux-x86_64
-	$(B)/ffmpeg $(B)/sync.mp4 rgba $(B)/packs/linux-x86_64
 	$(B)/player --selftest --packs $(B)/packs/linux-x86_64 $(B)/sync.mp4
 	$(B)/player --selftest --rgba --packs $(B)/packs/linux-x86_64 $(B)/sync.mp4
 	@# the window turning the GPU's pictures down: the adapter reads them back and shows copies
@@ -145,20 +187,17 @@ $(B)/gpu-h264.mp4: | $(B)
 $(B)/gpu-hevc10.mp4: | $(B)
 	ffmpeg -v error -y -f lavfi -i "testsrc2=s=640x360:r=30:d=2" -c:v libx265 -x265-params log-level=error -pix_fmt yuv420p10le $@
 # On a Pi, the V4L2 pack stands in for the hw pack, and only H.264 has a decoder: make test-gpu GPU_CLIPS=h264
-PACKDIR   ?= $(B)/packs/linux-$(shell uname -m)
+# (a clip that isn't made is a test that passes with a note)
 GPU_CLIPS ?= h264 hevc10
-test-gpu: $(foreach c,$(GPU_CLIPS),$(B)/gpu-$(c).mp4)
+test-gpu: $(foreach c,$(GPU_CLIPS),$(B)/gpu-$(c).mp4) $(T)/run_tests_gpu $(B)/hxci
 	@test -f $(PACKDIR)/hxc_hw.so -o -f $(PACKDIR)/hxc_v4l2.so || \
 		{ echo "no hardware pack in $(PACKDIR): make -C packs PACK=hw (or PACK=v4l2) && make -C packs packs.txt"; exit 1; }
-	$(CC) $(WARN) $(SAN) $(INC) -Imedia tests/gpu.c media/hxc_load.c $(CORE) $(X11) -lavformat -lavcodec -lavutil \
-		-ldl -lpthread -lm -o $(B)/gpu
-	ASAN_OPTIONS=detect_leaks=0 $(B)/gpu $(PACKDIR) $(foreach c,$(GPU_CLIPS),$(B)/gpu-$(c).mp4)
+	$(B)/hxci run gpu/ $(HXCI_ARGS)
 
 # the V4L2 pack on this PC: vicodec stands in for the Pi's decoder (skips if it isn't loaded)
-test-v4l2: | $(B)
+test-v4l2: $(T)/run_tests_v4l2 $(B)/hxci
 	$(MAKE) -C packs PACK=v4l2
-	$(CC) $(WARN) $(SAN) $(INC) -Imedia -DWITH_HXUI tests/v4l2.c media/hxc_load.c $(CORE) $(X11) -ldl -lpthread -lm -o $(B)/v4l2
-	ASAN_OPTIONS=detect_leaks=0 $(B)/v4l2 $(B)/packs/linux-x86_64
+	$(B)/hxci run v4l2/ $(HXCI_ARGS)
 
 FFMPEG_WIN ?= ../ffmpeg-win64
 FFLIBS_WIN := $(foreach l,avformat avcodec swresample swscale avutil,$(FFMPEG_WIN)/lib/lib$(l).dll.a)
@@ -175,25 +214,25 @@ player-win: | $(B)
 
 win: | $(B)
 	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) examples/demo.c $(CORE) $(WIN) $(MIX) $(HXMIX)/out/hxm_out_wasapi.c -static -lole32 -lgdi32 -luser32 -lm -o $(B)/demo.exe
-	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) tests/gl.c $(CORE) $(WIN) -static -lgdi32 -luser32 -o $(B)/gl.exe
-	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) tests/shapes_gl.c $(CORE) $(WIN) -static -lgdi32 -luser32 -o $(B)/shapes_gl.exe
+	$(WIN_CC) $(WARN) $(CFLAGS) $(TINC) tests/gl.c $(CORE) $(WIN) -static -lgdi32 -luser32 -o $(B)/gl.exe
+	$(WIN_CC) $(WARN) $(CFLAGS) $(TINC) tests/shapes_gl.c $(CORE) $(WIN) -static -lgdi32 -luser32 -o $(B)/shapes_gl.exe
 	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) examples/vector.c $(CORE) $(WIN) -static -lgdi32 -luser32 -lm -o $(B)/vector.exe
 	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) examples/shaped.c $(CORE) $(WIN) -static -lgdi32 -luser32 -lm -o $(B)/shaped.exe
-	$(WIN_CC) $(WARN) $(CFLAGS) $(INC) tests/transparent.c $(CORE) $(WIN) -static -lgdi32 -luser32 -o $(B)/transparent.exe
+	$(WIN_CC) $(WARN) $(CFLAGS) $(TINC) tests/transparent.c $(CORE) $(WIN) -static -lgdi32 -luser32 -o $(B)/transparent.exe
 
 vector: | $(B)
 	$(CC) $(WARN) $(CFLAGS) $(INC) examples/vector.c $(CORE) $(X11) -ldl -lpthread -lm -o $(B)/vector
 
-test-desktop-gl: $(B)/gl $(B)/shapes_gl
-	HXU_GL=desktop ASAN_OPTIONS=detect_leaks=0 $(B)/gl
-	HXU_GL=desktop ASAN_OPTIONS=detect_leaks=0 $(B)/shapes_gl
+test-desktop-gl: $(T)/run_tests_gl $(T)/run_tests_shapes_gl
+	HXU_GL=desktop $(T)/run_tests_gl
+	HXU_GL=desktop $(T)/run_tests_shapes_gl
 
 test-sdl3: | $(B)
-	$(CC) $(WARN) $(SAN) $(INC) $(SDL3_CFLAGS) tests/gl.c $(CORE) $(SDL3) $(SDL3_LIBS) -lm -o $(B)/gl_sdl3
-	$(CC) $(WARN) $(SAN) $(INC) $(SDL3_CFLAGS) tests/shapes_gl.c $(CORE) $(SDL3) $(SDL3_LIBS) -lm -o $(B)/shapes_sdl3
+	$(CC) $(WARN) $(SAN) $(TINC) $(SDL3_CFLAGS) tests/gl.c $(CORE) $(SDL3) $(SDL3_LIBS) -lm -o $(B)/gl_sdl3
+	$(CC) $(WARN) $(SAN) $(TINC) $(SDL3_CFLAGS) tests/shapes_gl.c $(CORE) $(SDL3) $(SDL3_LIBS) -lm -o $(B)/shapes_sdl3
 	$(CC) $(WARN) $(SAN) $(INC) $(SDL3_CFLAGS) tests/sdl3_embed.c $(CORE) $(SDL3) $(SDL3_LIBS) -lm -o $(B)/sdl3_embed
-	ASAN_OPTIONS=detect_leaks=0 $(B)/gl_sdl3
-	ASAN_OPTIONS=detect_leaks=0 $(B)/shapes_sdl3
+	$(B)/gl_sdl3
+	$(B)/shapes_sdl3
 	ASAN_OPTIONS=detect_leaks=0 $(B)/sdl3_embed
 
 demo-sdl3: | $(B)
@@ -209,6 +248,6 @@ size: | $(B)
 	size $(B)/*.os
 
 clean:
-	rm -rf $(B)
+	rm -rf $(B) hxci_temp
 
-.PHONY: test-sdl3 demo-sdl3 shaders-sdl3 vector test-gpu test-v4l2 shaped test-transparent player-win test-ffmpeg player all test tsan demo kms test-kms win test-desktop-gl size clean
+.PHONY: test-sdl3 demo-sdl3 shaders-sdl3 vector test-gpu test-v4l2 shaped test-transparent player-win test-ffmpeg player all test test-alone tsan demo kms test-kms win test-desktop-gl size clean

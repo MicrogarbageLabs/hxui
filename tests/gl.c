@@ -1,20 +1,23 @@
 /* ============================================================
  *  gl.c -- the real renderer, read back: opens a window (X11 + GLES2),
- *  draws a known scene and checks pixels. Needs a display.
- *
- *    gl [out.ppm]     also writes the screenshot
+ *  draws a known scene and checks pixels. Needs a display (passes with a
+ *  note without one). Each test opens its own window, under hxci's "gpu"
+ *  lock; scene_at_96dpi writes its screenshot, scene.ppm, into its output
+ *  directory.
  *
  *  Public domain (CC0). No warranty.
  * ============================================================ */
 #define _DEFAULT_SOURCE
+#define HXTESTS_IMPLEMENTATION
+#define HXTESTS_SUITE "gl"
+#include "check.h"
 #include "hxui.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-static int fails, checks;
-#define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+HXUI_TESTS_NO_LEAK_CHECK
 
 static uint32_t *px;
 static int W, H;
@@ -72,10 +75,12 @@ static void write_ppm(const char *path) {
     fclose(f);
 }
 
-static hxu *run(float dpi) {
+/* the scene in a window at this DPI, drawn and read back into px; NULL (with a note) without a display.
+   check: the screenshot is one of the test's checks (the scene tests), or only a precondition */
+static hxu *run(float dpi, int check) {
     hxu *ui = hxu_open(&(hxu_desc){ .title = "hxui gl test", .width = HXU_DP(260), .height = HXU_DP(200),
                                     .background = HXU_RGB(16, 16, 16), .dpi = dpi, .flags = HXU_WIN_FIXED_SIZE });
-    if (!ui) { printf("gl: no display, skipped\n"); exit(0); }
+    if (!ui) { hxtests_note("no display, skipped"); return NULL; }
     static void *ttf; static size_t ttf_n;
     if (!ttf) {
         const char *path = getenv("HXU_FONT") ? getenv("HXU_FONT") : "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
@@ -87,12 +92,28 @@ static hxu *run(float dpi) {
     for (int i = 0; i < 3; i++) hxu_step(ui, 0);
     hxu_size_px(ui, &W, &H);
     px = realloc(px, sizeof(uint32_t) * (size_t)W * (size_t)H);
-    CHECK(hxu_screenshot(ui, px) == 0, "screenshot");
+    if (check) CHECK(hxu_screenshot(ui, px) == 0, "screenshot");
+    else SETUP(hxu_screenshot(ui, px) == 0, "screenshot");
     return ui;
 }
 
-int main(int argc, char **argv) {
-    hxu *ui = run(96);
+static void finish(hxu *ui) {
+    hxu_image_free(img);
+    hxu_font_free(font);
+    hxu_close(ui);
+    img = NULL; font = NULL;
+}
+
+/* every surface of the scene cached */
+static void cache_all(hxu *ui) {
+    const char *names[] = { "/red", "/round", "/ring", "/clip", "/gray", "/half", "/img", "/text", "/gtext" };
+    for (int i = 0; i < 9; i++) hxu_set_flags(hxu_find(ui, names[i]), HXU_CACHE, 0);
+    hxu_step(ui, 0);
+}
+
+HXTEST(scene_at_96dpi, .lock = "gpu") {
+    hxu *ui = run(96, 1);
+    if (!ui) return;
     CHECK(W == 260 && H == 200, "window %dx%d", W, H);
     CHECK(near(at(2, 2), 16, 16, 16, 0), "background %d %d %d", RGBP(at(2, 2)));
     CHECK(near(at(35, 25), 255, 0, 0, 0), "red fill %d %d %d", RGBP(at(35, 25)));
@@ -129,16 +150,20 @@ int main(int argc, char **argv) {
             if (R_(c) > 40) { if (abs(R_(c) - G_(c)) < 4 && abs(G_(c) - B_(c)) < 4) grays++; else colored++; }
         }
         CHECK(grays > 100 && colored == 0, "grayed text is all gray (%d gray px, %d coloured)", grays, colored);
-    } else printf("gl: no DejaVu Sans, text checks skipped\n");
+    } else hxtests_note("no DejaVu Sans, text checks skipped");
+    char path[1024];
+    snprintf(path, sizeof path, "%s/scene.ppm", hxtests_dir());
+    write_ppm(path);
+    finish(ui);
+}
 
-    /* the same scene with every surface cached: the same pixels */
+/* the same scene with every surface cached: the same pixels */
+HXTEST(cached_matches_uncached, .lock = "gpu") {
+    hxu *ui = run(96, 0);
+    if (!ui) return;
     uint32_t *plain = malloc(sizeof(uint32_t) * (size_t)W * (size_t)H);
     memcpy(plain, px, sizeof(uint32_t) * (size_t)W * (size_t)H);
-    if (argc > 1) write_ppm(argv[1]);
-    for (hxu_surface *s = hxu_find(ui, "/red"); s; s = NULL) (void)s;
-    const char *names[] = { "/red", "/round", "/ring", "/clip", "/gray", "/half", "/img", "/text", "/gtext" };
-    for (int i = 0; i < 9; i++) hxu_set_flags(hxu_find(ui, names[i]), HXU_CACHE, 0);
-    hxu_step(ui, 0);
+    cache_all(ui);
     hxu_screenshot(ui, px);
     int diff = 0, maxd = 0;
     for (int i = 0; i < W * H; i++) {
@@ -147,8 +172,15 @@ int main(int argc, char **argv) {
         if (d > maxd) maxd = d;
     }
     CHECK(diff == 0, "cached matches uncached: %d pixels differ (max %d)", diff, maxd);
+    free(plain);
+    finish(ui);
+}
 
-    /* hxu_image_update: one pixel, from rows with padding, into the (cached) image */
+/* hxu_image_update: one pixel, from rows with padding, into the (cached) image */
+HXTEST(image_update, .lock = "gpu") {
+    hxu *ui = run(96, 0);
+    if (!ui) return;
+    cache_all(ui);
     {
         uint8_t rows[2 * 12] = { 0 };
         rows[12 + 4 + 0] = 255; rows[12 + 4 + 2] = 255; rows[12 + 4 + 3] = 255;   /* (1, 1) magenta */
@@ -160,10 +192,16 @@ int main(int argc, char **argv) {
         CHECK(near(at(248, 138), 255, 0, 255, 8) && near(at(248, 102), 16, 16, 16, 8) && near(at(212, 102), 255, 0, 0, 8),
               "updated pixels show (one now transparent), the rest stay: %d %d %d / %d %d %d", RGBP(at(248, 138)), RGBP(at(248, 102)));
     }
+    finish(ui);
+}
 
-    /* YUV 4:2:0, converted in the shader. A 4x4 image, its quarters BT.601 limited-range
-       red, green, blue and white (chroma 2x2, one sample a quarter); then a BT.709 full-range
-       one: Y 128, U 128, V 200 is R 128 + 1.5748 * 72, G 128 - 0.4681 * 72, B 128 */
+/* YUV 4:2:0, converted in the shader. A 4x4 image, its quarters BT.601 limited-range
+   red, green, blue and white (chroma 2x2, one sample a quarter); then a BT.709 full-range
+   one: Y 128, U 128, V 200 is R 128 + 1.5748 * 72, G 128 - 0.4681 * 72, B 128 */
+HXTEST(yuv_images, .lock = "gpu") {
+    hxu *ui = run(96, 0);
+    if (!ui) return;
+    cache_all(ui);
     {
         static const uint8_t Y[16] = { 81, 81, 145, 145,  81, 81, 145, 145,  41, 41, 235, 235,  41, 41, 235, 235 };
         static const uint8_t U[4] = { 90, 54, 240, 128 }, V[4] = { 240, 34, 110, 128 };
@@ -192,13 +230,13 @@ int main(int argc, char **argv) {
         hxu_image_free(yuv1);
         hxu_image_free(yuv2);
     }
-    hxu_image_free(img);
-    hxu_font_free(font);
-    hxu_close(ui);
-    free(plain);
+    finish(ui);
+}
 
-    /* 192 dpi: twice the pixels, the same picture */
-    ui = run(192);
+/* 192 dpi: twice the pixels, the same picture */
+HXTEST(scene_at_192dpi, .lock = "gpu") {
+    hxu *ui = run(192, 1);
+    if (!ui) return;
     CHECK(W == 520 && H == 400, "192 dpi window %dx%d", W, H);
     CHECK(near(at(70, 50), 255, 0, 0, 0) && near(at(19, 50), 16, 16, 16, 0) && near(at(20, 50), 255, 0, 0, 0),
           "red at twice the scale: %d %d %d", RGBP(at(19, 50)));
@@ -211,10 +249,7 @@ int main(int argc, char **argv) {
         }
         CHECK(best >= 22, "text at 192 dpi: the H stem is twice as tall (%d of 24 rows)", best);
     }
-    hxu_image_free(img);
-    hxu_font_free(font);
-    hxu_close(ui);
-    free(px);
-    printf(fails ? "gl: %d of %d FAILED\n" : "gl: %d checks ok\n", fails ? fails : checks, checks);
-    return fails != 0;
+    finish(ui);
 }
+
+HXTESTS_MAIN()

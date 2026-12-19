@@ -310,6 +310,42 @@ static const scase cases[] = {
 };
 #define NCASES ((int)(sizeof cases / sizeof cases[0]))
 
+/* every case as a test name, in the order of cases[]: X(index, name). tests/shapes.c makes an HXTEST of
+   each path case (the first 17), tests/shapes_gl.c of them all. */
+#define SHAPE_PATH_CASES(X) \
+    X(0, circle_path) \
+    X(1, ring_evenodd) \
+    X(2, ring_nonzero_hole_reversed) \
+    X(3, ring_nonzero_hole_same_way) \
+    X(4, star_nonzero) \
+    X(5, star_evenodd) \
+    X(6, arrow_concave) \
+    X(7, cubic_blob) \
+    X(8, stroke_round_joins_and_caps) \
+    X(9, stroke_miter_joins_butt_caps) \
+    X(10, stroke_closed_square) \
+    X(11, translucent_stroke_over_itself) \
+    X(12, hairline) \
+    X(13, path_turned_and_scaled) \
+    X(14, radial_gradient_on_a_path) \
+    X(15, circle_path_cached) \
+    X(16, star_cached)
+#define SHAPE_SHADER_CASES(X) \
+    X(17, line_round_caps) \
+    X(18, line_butt_caps) \
+    X(19, line_square_caps) \
+    X(20, ellipse) \
+    X(21, circle_outline) \
+    X(22, arc_butt_caps) \
+    X(23, arc_round_caps_anticlockwise) \
+    X(24, arc_more_than_half) \
+    X(25, rectangle_turned_30_degrees) \
+    X(26, linear_gradient) \
+    X(27, shadow)
+#define SHAPE_CASES(X) SHAPE_PATH_CASES(X) SHAPE_SHADER_CASES(X)
+#define SHAPE_COUNT_(k, name) + 1
+_Static_assert(sizeof cases / sizeof cases[0] == 0 SHAPE_CASES(SHAPE_COUNT_), "a name for every case in cases[]");
+
 /* the reference picture: coverage 0..1 a pixel */
 static void reference(const scase *k, float *out) {
     for (int y = 0; y < SW; y++)
@@ -341,6 +377,20 @@ static int compare(const scase *k, const float *got, const float *want, const ch
     printf("  %-48s %s ink %+.2f%%, worst %3.0f/255, %d px off by > 25%%%s\n", k->name, who,
            sw > 0 ? 100 * (sg - sw) / sw : 0.0, worst * 255, bad, ok ? "" : "   <-- FAIL");
     return !ok;
+}
+
+/* the case, its reference and where they differ (mid-gray: no difference), side by side, as a PGM */
+static void write_side_by_side(const char *path, const float *got, const float *want) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fprintf(f, "P5\n%d %d\n255\n", SW * 3, SW);
+    for (int y = 0; y < SW; y++)
+        for (int x = 0; x < SW * 3; x++) {
+            int i = y * SW + x % SW;
+            float v = x < SW ? got[i] : x < 2 * SW ? want[i] : 0.5f + (got[i] - want[i]) * 2;
+            fputc((int)(fminf(fmaxf(v, 0), 1) * 255 + 0.5f), f);
+        }
+    fclose(f);
 }
 
 #endif

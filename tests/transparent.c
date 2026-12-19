@@ -6,16 +6,21 @@
  *    the clear parts, green on the disc, the blend on the bar, soft disc edges;
  *  - what you click: the X server's input shape for the window (libXext) holds
  *    the disc and the bar, not the disc's square corners, not the clear rest.
- * Two windows flash up for a second. Needs a compositor and the ffmpeg command.
+ * Two tests, each with its two windows up for a second, under hxci's "gpu" lock
+ * (no other test's window may cover them). Needs a compositor and the ffmpeg
+ * command; passes with a note without a display or libXext.
  *
  * On Windows: the same windows; clicks are checked with WindowFromPoint (the
  * layered window lets clear pixels through; not under Wine, which ignores the
- * alpha there); `transparent hold` keeps them up for 3 s and prints where, for
- * an outside screen grab. Under Wine, grab with x11grab, and use a backdrop
+ * alpha there); with TRANSPARENT_HOLD=1 in the environment it keeps them up
+ * for 3 s and prints where, for an outside screen grab. Under Wine, grab with x11grab, and use a backdrop
  * from another program: Wine shows one program's GL and layered windows
  * stacked wrongly (the opaque parts come out white), though either is right.
  */
 #define _POSIX_C_SOURCE 200809L
+#define HXTESTS_IMPLEMENTATION
+#define HXTESTS_SUITE "transparent"
+#include "check.h"
 #include "hxui.h"
 
 #ifdef _WIN32
@@ -28,8 +33,7 @@
 #include <string.h>
 #include <time.h>
 
-static int fails, checks;
-#define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+HXUI_TESTS_NO_LEAK_CHECK
 
 static void draw_magenta(hxu_surface *s, hxu_canvas *c);
 static void draw_disc(hxu_surface *s, hxu_canvas *c);
@@ -41,8 +45,8 @@ static void draw_magenta(hxu_surface *s, hxu_canvas *c) { hxu_fill(c, hxu_bounds
 static void draw_disc(hxu_surface *s, hxu_canvas *c) { hxu_fill(c, hxu_bounds(s), hxu_bounds(s).w / 2, HXU_RGB(0, 200, 0)); }
 static void draw_bar(hxu_surface *s, hxu_canvas *c) { hxu_fill(c, hxu_bounds(s), 0, HXU_RGBA(255, 255, 255, 128)); }
 
-int main(int argc, char **argv) {
-    int hold = argc > 1 && !strcmp(argv[1], "hold");
+HXTEST(clicks_go_through_clear_pixels, .lock = "gpu") {
+    int hold = getenv("TRANSPARENT_HOLD") != NULL;
     SetProcessDPIAware();
     hxu *back = hxu_open(&(hxu_desc){ .title = "backdrop", .width = HXU_DP(300), .height = HXU_DP(200), .dpi = 96,
                                       .flags = HXU_WIN_UNDECORATED | HXU_WIN_FIXED_SIZE });
@@ -50,7 +54,7 @@ int main(int argc, char **argv) {
     hxu *ui = hxu_open(&(hxu_desc){ .title = "transparent", .width = HXU_DP(300), .height = HXU_DP(200), .dpi = 96,
                                     .flags = HXU_WIN_TRANSPARENT | HXU_WIN_FIXED_SIZE });
     CHECK(back && ui, "both open");
-    if (!back || !ui) return 1;
+    if (!back || !ui) return;
     hxu_surface_new(hxu_root(ui), &(hxu_surface_desc){ .name = "disc", .anchor = HXU_PIN(0, 0),
         .l = HXU_DP(20), .t = HXU_DP(20), .r = HXU_DP(140), .b = HXU_DP(140), .draw = draw_disc });
     hxu_surface_new(hxu_root(ui), &(hxu_surface_desc){ .name = "bar", .anchor = HXU_PIN(0, 0),
@@ -74,7 +78,7 @@ int main(int argc, char **argv) {
 #define AT(x, y) WindowFromPoint((POINT){ tr.left + (x), tr.top + (y) })
     /* Wine blends layered windows but its WindowFromPoint ignores their alpha: these need real Windows */
     if (GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version")) {
-        printf("transparent: under Wine, clicks through clear pixels can't be checked; skipped\n");
+        hxtests_note("under Wine, clicks through clear pixels can't be checked; skipped");
     } else {
     CHECK(AT(80, 80) == tw, "a click on the disc is the window's");
     CHECK(AT(220, 80) == tw, "and on the half-clear bar");
@@ -93,8 +97,6 @@ int main(int argc, char **argv) {
     }
     hxu_close(ui);
     hxu_close(back);
-    printf(fails ? "transparent: %d of %d FAILED\n" : "transparent: %d checks ok\n", fails ? fails : checks, checks);
-    return fails != 0;
 }
 #else
 typedef struct _XDisplay Display;
@@ -135,9 +137,12 @@ static int in_shape(XRectangle *r, int n, int x, int y) {
     return 0;
 }
 
-int main(void) {
+static Display *dpy;
+
+/* libX11 and libXext, and the display; 0 (and a note) without them */
+static int have_x(void) {
     void *xl = dlopen("libX11.so.6", RTLD_NOW), *xe = dlopen("libXext.so.6", RTLD_NOW);
-    if (!xl || !xe) { printf("transparent: no libX11/libXext, skipped\n"); return 0; }
+    if (!xl || !xe) { hxtests_note("no libX11/libXext, skipped"); return 0; }
     *(void **)&X.XOpenDisplay = dlsym(xl, "XOpenDisplay");
     *(void **)&X.XMoveWindow = dlsym(xl, "XMoveWindow");
     *(void **)&X.XRaiseWindow = dlsym(xl, "XRaiseWindow");
@@ -145,24 +150,34 @@ int main(void) {
     *(void **)&X.XTranslateCoordinates = dlsym(xl, "XTranslateCoordinates");
     *(void **)&X.XDefaultRootWindow = dlsym(xl, "XDefaultRootWindow");
     *(void **)&X.XShapeGetRectangles = dlsym(xe, "XShapeGetRectangles");
-    Display *dpy = X.XOpenDisplay(NULL);
-    if (!dpy) { printf("transparent: no display, skipped\n"); return 0; }
+    dpy = X.XOpenDisplay(NULL);
+    if (!dpy) { hxtests_note("no display, skipped"); return 0; }
+    return 1;
+}
 
+/* the backdrop and the transparent window over it, stacked at 120, 120; its position on the screen.
+   check: the opening checks count as the test's (the first test), or are only preconditions */
+static hxu *back, *ui;
+static Window tw;
+static int tx, ty;
+static void open_windows(int check) {
     /* 96 dpi: 1 dp is 1 px, so the numbers below are pixels */
-    hxu *back = hxu_open(&(hxu_desc){ .title = "backdrop", .width = HXU_DP(300), .height = HXU_DP(200), .dpi = 96,
-                                      .flags = HXU_WIN_UNDECORATED | HXU_WIN_FIXED_SIZE });
-    hxu_set_draw(hxu_root(back), draw_magenta);
-    hxu *ui = hxu_open(&(hxu_desc){ .title = "transparent", .width = HXU_DP(300), .height = HXU_DP(200), .dpi = 96,
-                                    .flags = HXU_WIN_TRANSPARENT | HXU_WIN_FIXED_SIZE });
-    CHECK(back && ui, "both open");
-    if (!back || !ui) return 1;
+    back = hxu_open(&(hxu_desc){ .title = "backdrop", .width = HXU_DP(300), .height = HXU_DP(200), .dpi = 96,
+                                 .flags = HXU_WIN_UNDECORATED | HXU_WIN_FIXED_SIZE });
+    if (back) hxu_set_draw(hxu_root(back), draw_magenta);
+    ui = hxu_open(&(hxu_desc){ .title = "transparent", .width = HXU_DP(300), .height = HXU_DP(200), .dpi = 96,
+                               .flags = HXU_WIN_TRANSPARENT | HXU_WIN_FIXED_SIZE });
+    if (check) CHECK(back && ui, "both open");
+    SETUP(back && ui, "both open");
     hxu_surface_new(hxu_root(ui), &(hxu_surface_desc){ .name = "disc", .anchor = HXU_PIN(0, 0),
         .l = HXU_DP(20), .t = HXU_DP(20), .r = HXU_DP(140), .b = HXU_DP(140), .draw = draw_disc });
     hxu_surface_new(hxu_root(ui), &(hxu_surface_desc){ .name = "bar", .anchor = HXU_PIN(0, 0),
         .l = HXU_DP(170), .t = HXU_DP(60), .r = HXU_DP(280), .b = HXU_DP(100), .draw = draw_bar });
 
-    Window bw = (Window)hxu_window_handle(back), tw = (Window)hxu_window_handle(ui);
-    CHECK(bw && tw, "native windows");
+    Window bw = (Window)hxu_window_handle(back);
+    tw = (Window)hxu_window_handle(ui);
+    if (check) CHECK(bw && tw, "native windows");
+    else SETUP(bw && tw, "native windows");
     for (int i = 0; i < 20; i++) {                      /* map, settle, and put them where we want */
         hxu_step(back, 0);
         hxu_step(ui, 0);
@@ -175,13 +190,25 @@ int main(void) {
     hxu_invalidate(hxu_root(ui));
     hxu_invalidate(hxu_root(back));
     for (int i = 0; i < 10; i++) { hxu_step(back, 0); hxu_step(ui, 0); nap(30); }
-    int bx, by, tx, ty;
+    int bx, by;
     Window child;
     X.XTranslateCoordinates(dpy, bw, X.XDefaultRootWindow(dpy), 0, 0, &bx, &by, &child);
     X.XTranslateCoordinates(dpy, tw, X.XDefaultRootWindow(dpy), 0, 0, &tx, &ty, &child);
-    CHECK(bx == tx && by == ty, "stacked exactly: backdrop at %d,%d, transparent at %d,%d", bx, by, tx, ty);
+    if (check) CHECK(bx == tx && by == ty, "stacked exactly: backdrop at %d,%d, transparent at %d,%d", bx, by, tx, ty);
+    else SETUP(bx == tx && by == ty, "stacked exactly: backdrop at %d,%d, transparent at %d,%d", bx, by, tx, ty);
+}
 
-    /* what you see */
+static void close_windows(void) {
+    hxu_close(ui);
+    hxu_close(back);
+    ui = back = NULL;
+}
+
+/* what you see. The grab sometimes catches the screen before the compositor has put the windows up
+   (on a busy desktop, before and after this conversion alike): hxci tries again, and says FLAKY */
+HXTEST(clear_parts_show_through, .lock = "gpu", .retries = 2) {
+    if (!have_x()) return;
+    open_windows(1);
     unsigned char *px = grab(tx, ty, 300, 200);
     CHECK(px != NULL, "screen grabbed");
     if (px) {
@@ -196,7 +223,13 @@ int main(void) {
         free(px);
     }
 
-    /* what you click */
+    close_windows();
+}
+
+/* what you click */
+HXTEST(clicks_follow_the_shape, .lock = "gpu") {
+    if (!have_x()) return;
+    open_windows(0);
     int n = 0, order = 0;
     XRectangle *r = X.XShapeGetRectangles(dpy, tw, 2 /* ShapeInput */, &n, &order);
     CHECK(r && n > 0, "an input shape (%d rectangles)", n);
@@ -215,9 +248,8 @@ int main(void) {
     r = X.XShapeGetRectangles(dpy, tw, 2, &n, &order);
     CHECK(r && !in_shape(r, n, 80, 80) && in_shape(r, n, 220, 80), "hidden, the disc's clicks go through; the bar's don't");
 
-    hxu_close(ui);
-    hxu_close(back);
-    printf(fails ? "transparent: %d of %d FAILED\n" : "transparent: %d checks ok\n", fails ? fails : checks, checks);
-    return fails != 0;
+    close_windows();
 }
 #endif
+
+HXTESTS_MAIN()

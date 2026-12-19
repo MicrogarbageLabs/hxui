@@ -6,6 +6,9 @@
  *  Public domain (CC0). No warranty.
  * ============================================================ */
 #define _DEFAULT_SOURCE
+#define HXTESTS_IMPLEMENTATION
+#define HXTESTS_SUITE "core"
+#include "check.h"
 #include "hxui.h"
 #include "plat_null.h"
 #include <math.h>
@@ -16,13 +19,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int fails, checks;
-#define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
-
 static hxu *open_ui(float dpi, float w_dp, float h_dp) {
     hxu *ui = hxu_open(&(hxu_desc){ .width = HXU_DP(w_dp), .height = HXU_DP(h_dp), .dpi = dpi,
                                     .background = HXU_RGB(0, 0, 0) });
-    if (!ui) { printf("hxu_open failed\n"); exit(2); }
+    SETUP(ui != NULL, "hxu_open failed");
     return ui;
 }
 
@@ -51,7 +51,7 @@ static int on_resize(hxu_surface *s, hxu_event *e) {
     return 0;
 }
 
-static void layout(void) {
+HXTEST(layout) {
     hxu *ui = open_ui(96, 400, 300);
     hxu_surface *R = hxu_root(ui);
     hxu_surface *pin = hxu_surface_new(R, &(hxu_surface_desc){ .name = "pin", .anchor = HXU_PIN(0.5, 0.5),
@@ -110,7 +110,7 @@ static int count_down(hxu_surface *s, hxu_event *e) {
     return 0;
 }
 
-static void dpi(void) {
+HXTEST(dpi) {
     hxu *ui = open_ui(96, 400, 300);
     hxu_surface *b = hxu_surface_new(hxu_root(ui), &(hxu_surface_desc){ .name = "b", .anchor = HXU_PIN(0, 0),
         .l = HXU_DP(100), .t = HXU_DP(100), .r = HXU_DP(200), .b = HXU_DP(150), .on = count_down });
@@ -141,7 +141,7 @@ static int round_hit(hxu_surface *s, hxu_unit x, hxu_unit y) {
     return dx * dx + dy * dy <= r * r;
 }
 
-static void events(void) {
+HXTEST(events) {
     hxu *ui = open_ui(96, 400, 300);
     hxu_surface *R = hxu_root(ui);
     R->on = logger;                     /* (internal, test only) */
@@ -217,7 +217,7 @@ static void events(void) {
 }
 
 /* ---- focus and keys --------------------------------------------------------------- */
-static void focus(void) {
+HXTEST(focus) {
     hxu *ui = open_ui(96, 400, 300);
     hxu_surface *field = hxu_surface_new(hxu_root(ui), &(hxu_surface_desc){ .name = "field", .anchor = HXU_PIN(0, 0),
         .l = 0, .t = 0, .r = HXU_DP(100), .b = HXU_DP(30), .flags = HXU_FOCUSABLE, .on = logger });
@@ -257,7 +257,7 @@ static const hxu_quad *first_quad(hxu *ui, int target) {
     return NULL;
 }
 
-static void drawing(void) {
+HXTEST(drawing) {
     hxu *ui = open_ui(192, 200, 100);       /* 2 px per dp */
     hxu_surface *a = hxu_surface_new(hxu_root(ui), &(hxu_surface_desc){ .name = "a", .anchor = HXU_PIN(0, 0),
         .l = HXU_DP(10), .t = HXU_DP(10), .r = HXU_DP(60), .b = HXU_DP(40), .draw = draw_a, .flags = HXU_CLIP });
@@ -321,7 +321,7 @@ static int self_free(hxu_surface *s, hxu_event *e) {
     return 0;
 }
 
-static void freeing(void) {
+HXTEST(freeing_in_a_handler) {
     hxu *ui = open_ui(96, 200, 200);
     hxu_surface *box = hxu_surface_new(hxu_root(ui), &(hxu_surface_desc){ .name = "box", .anchor = HXU_STRETCH, .on = logger });
     hxu_surface_new(box, &(hxu_surface_desc){ .name = "x", .anchor = HXU_STRETCH, .on = self_free, .flags = HXU_FOCUSABLE });
@@ -354,7 +354,7 @@ static void *poster(void *arg) {
     return NULL;
 }
 
-static void threads(void) {
+HXTEST(threads) {
     TU = open_ui(96, 200, 200);
     TS = hxu_surface_new(hxu_root(TU), &(hxu_surface_desc){ .name = "t", .anchor = HXU_STRETCH, .draw = draw_a });
     pthread_t th[3];
@@ -404,7 +404,26 @@ static hxu *rec_ui(float dpi, float w, float h) {
     return ui;
 }
 
-static void recorder(void) {
+/* the recording and what it traced, kept in the test's output directory for the replay */
+static void save(const char *dir, const char *name, const char *text) {
+    char path[1024];
+    snprintf(path, sizeof path, "%s/%s", dir, name);
+    FILE *f = fopen(path, "wb");
+    SETUP(f != NULL, "can't open %s", path);
+    fputs(text, f);
+    fclose(f);
+}
+static void load(const char *dir, const char *name, char *buf, size_t size) {
+    char path[1024];
+    snprintf(path, sizeof path, "%s/%s", dir, name);
+    FILE *f = fopen(path, "rb");
+    SETUP(f != NULL, "can't open %s", path);
+    size_t n = fread(buf, 1, size - 1, f);
+    buf[n] = 0;
+    fclose(f);
+}
+
+HXTEST(recorder_records, .outputs = 1) {
     hxu *ui = rec_ui(96, 500, 300);
     rec[0] = 0; trace[0] = 0;
     hxu_record_start(ui, rec_line, NULL);
@@ -428,13 +447,18 @@ static void recorder(void) {
     hxu_feed_wheel(ui, 300, 100, 0, 2, 0);
     hxu_step(ui, 0);
     hxu_record_stop(ui);
-    char first[8192];
-    strcpy(first, trace);
+    save(hxtests_dir(), "script.txt", rec);
+    save(hxtests_dir(), "trace.txt", trace);
     hxu_close(ui);
     CHECK(strstr(rec, "1 down /side/ok 0.5") && strstr(rec, "8 up /canvas 0.6") && strstr(rec, "9 text 78") &&
           !strstr(rec, "drag /canvas 0.12"), "recorded against the surfaces, no hover:\n%s", rec);
+}
 
-    /* the same script at 144 dpi in a bigger window: the layout differs in pixels and units */
+/* the same script at 144 dpi in a bigger window: the layout differs in pixels and units */
+HXTEST(recorder_replays_at_144dpi, .deps = { "recorder_records" }) {
+    static char first[8192];
+    load(hxtests_dep_dir("recorder_records"), "script.txt", rec, sizeof rec);
+    load(hxtests_dep_dir("recorder_records"), "trace.txt", first, sizeof first);
     hxu *ui2 = rec_ui(144, 900, 400);
     trace[0] = 0;
     int bad = hxu_replay(ui2, rec);
@@ -443,8 +467,10 @@ static void recorder(void) {
     CHECK(!hxu_replaying(ui2) && hxu_replay_missed(ui2) == 0, "replay finished, nothing missed");
     CHECK(!strcmp(first, trace), "the same events on the same surfaces at the same places\nrecorded: %s\nreplayed: %s", first, trace);
     hxu_close(ui2);
+}
 
-    /* a synthesised glide: down, eased moves, up, with the pointer captured */
+/* a synthesised glide: down, eased moves, up, with the pointer captured */
+HXTEST(recorder_glides) {
     hxu *ui3 = rec_ui(96, 500, 300);
     trace[0] = 0;
     hxu_replay(ui3, "# test\n0 glide /canvas 0.1 0.1 0.9 0.9 10 1\n");
@@ -504,7 +530,7 @@ static int spot_fn(hxu_surface *s, const char *name, hxu_rect *r, void *ctx) {
     return 0;
 }
 
-static void tutorials(void) {
+HXTEST(tutorial_steps) {
     /* timing relative to the step before, hover moves, a click where the pointer is,
        typing a character at a time, a shortcut, captions */
     hxu *ui = rec_ui(96, 500, 300);
@@ -531,8 +557,11 @@ static void tutorials(void) {
     CHECK(steps >= 40 && steps <= 60, "the steps follow each other: %d frames", steps);
     CHECK(!strcmp(said, "[Hello \"you\"][]"), "captions, then cleared: %s", said);
     hxu_close(ui);
+}
 
-    /* a drag from one surface to another, and the bend */
+/* a drag from one surface to another, and the bend */
+HXTEST(tutorial_drags_and_bends) {
+    hxu *ui;
     float bent[2];
     for (int k = 0; k < 2; k++) {
         ui = rec_ui(96, 500, 300);
@@ -548,10 +577,12 @@ static void tutorials(void) {
         hxu_close(ui);
     }
     CHECK(bent[0] < 0.01f && bent[1] > 0.12f && bent[1] < 0.18f, "bend 0 is straight, 0.3 bows by ~0.15: %.3f %.3f", bent[0], bent[1]);
+}
 
-    /* tutorial mode: the replay keeps the pointer, a real press or key stops it and does nothing else,
-       and the pointer is drawn over everything */
-    ui = rec_ui(96, 500, 300);
+/* tutorial mode: the replay keeps the pointer, a real press or key stops it and does nothing else,
+   and the pointer is drawn over everything */
+HXTEST(tutorial_mode_stops_on_input) {
+    hxu *ui = rec_ui(96, 500, 300);
     hxu_set_handler(hxu_root(ui), on_tut_root);
     trace[0] = said[0] = 0; ended = 0;
     hxu_replay_ex(ui, "0 move /canvas 0.2 0.2 5 0\n+0 say \"look\"\n+0 dragto /canvas 0.9 0.9 200\n",
@@ -594,18 +625,22 @@ static void tutorials(void) {
     hxu_feed_text(ui, "w");
     CHECK(strstr(trace + at, "text w") != NULL, "the next key types: %s", trace + at);
     hxu_close(ui);
+}
 
-    /* REALTIME: frames are 60ths of a second of the clock */
-    ui = rec_ui(96, 500, 300);
+/* REALTIME: frames are 60ths of a second of the clock */
+HXTEST(tutorial_realtime) {
+    hxu *ui = rec_ui(96, 500, 300);
     uint64_t t0 = hxu_time_us(ui);
     hxu_replay_ex(ui, "0 wait\n+9 wait\n", HXU_REPLAY_REALTIME);
     while (hxu_replaying(ui) && hxu_time_us(ui) - t0 < 1000000) hxu_step(ui, 0);   /* the null platform doesn't sleep */
     uint64_t took = hxu_time_us(ui) - t0;
     CHECK(!hxu_replaying(ui) && took >= 140000 && took < 400000, "9 frames took 150 ms of the clock: %d ms", (int)(took / 1000));
     hxu_close(ui);
+}
 
-    /* a spot the app names inside a surface */
-    ui = rec_ui(96, 500, 300);
+/* a spot the app names inside a surface */
+HXTEST(tutorial_named_spots) {
+    hxu *ui = rec_ui(96, 500, 300);
     hxu_replay_spots(ui, spot_fn, NULL);
     trace[0] = 0;
     hxu_replay(ui, "0 move /canvas#cell 0.5 0.5 1 0\n+0 click\n+0 move /canvas#nowhere 0.5 0.5 1 0\n");
@@ -613,9 +648,11 @@ static void tutorials(void) {
     CHECK(strstr(trace, "canvas pointer.down 30 25 1|") != NULL && hxu_replay_missed(ui) == 1,
           "a click in the middle of a named spot, an unknown one missed (%d): %s", hxu_replay_missed(ui), trace);
     hxu_close(ui);
+}
 
-    /* lines that don't parse are counted */
-    ui = rec_ui(96, 500, 300);
+/* lines that don't parse are counted */
+HXTEST(tutorial_bad_lines) {
+    hxu *ui = rec_ui(96, 500, 300);
     CHECK(hxu_replay(ui, "0 type nope\n0 press ctrl+\n0 click 1 9\n0 say \"open\n+x wait\n0 press f13\n0 wait\n") == 6,
           "bad tutorial lines are counted");
     hxu_close(ui);
@@ -631,7 +668,7 @@ static int on_wake(hxu_surface *s, hxu_event *e) {
     return 1;
 }
 
-static void wake_time(void) {
+HXTEST(wake_time) {
     hxu *ui = open_ui(96, 100, 100);
     hxu_set_handler(hxu_root(ui), on_wake);
     hxu_null_log *L = hxu_null_log_of(ui);
@@ -668,7 +705,7 @@ static void wake_time(void) {
     hxu_close(ui);
 }
 
-static void clipboard(void) {
+HXTEST(clipboard) {
     hxu *ui = open_ui(96, 100, 100);
     size_t n = 99;
     CHECK(hxu_clipboard_get(ui, &n) == NULL && n == 0, "empty at first");
@@ -707,7 +744,7 @@ static int on_wheel(hxu_surface *s, hxu_event *e) {
 static char wrec[512];
 static void wrec_line(void *ctx, const char *line) { (void)ctx; strncat(wrec, line, sizeof wrec - strlen(wrec) - 2); strcat(wrec, "\n"); }
 
-static void wheel_units(void) {
+HXTEST(wheel_units) {
     hxu *ui = open_ui(96, 100, 100);
     hxu_surface_new(hxu_root(ui), &(hxu_surface_desc){ .name = "w", .anchor = HXU_STRETCH, .on = on_wheel });
     hxu_step(ui, 0);
@@ -733,19 +770,4 @@ static void wheel_units(void) {
     hxu_close(ui);
 }
 
-int main(void) {
-    layout();
-    dpi();
-    events();
-    focus();
-    drawing();
-    freeing();
-    threads();
-    recorder();
-    tutorials();
-    wake_time();
-    clipboard();
-    wheel_units();
-    printf(fails ? "core: %d of %d FAILED\n" : "core: %d checks ok\n", fails ? fails : checks, checks);
-    return fails != 0;
-}
+HXTESTS_MAIN()

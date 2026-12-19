@@ -3,17 +3,19 @@
  *  tessellated by hxu_path.c, then rasterised here the way the GPU does it
  *  (sample at pixel centres, the stencil's winding, the soft edge outside
  *  it, the bounds over the inside; a translucent stroke once per pixel),
- *  and compared with the ideal coverage. Headless.
+ *  and compared with the ideal coverage. Headless. One test a case; each
+ *  writes the case, its reference and their difference side by side into
+ *  its output directory (sw<n>.pgm), which hxci keeps when it fails.
  *
  *  Public domain (CC0). No warranty.
  * ============================================================ */
+#define HXTESTS_IMPLEMENTATION
+#define HXTESTS_SUITE "shapes"
+#include "check.h"
 #include "shapes.h"
 #include "../src/plat_null.h"
 
 #include <string.h>
-
-static int fails, checks;
-#define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
 static float img[SW * SW];      /* alpha, premultiplied white over black */
 static int   sten[SW * SW];      /* the winding (even-odd: its parity) */
@@ -116,47 +118,36 @@ static void on_path(const hxu_path_draw *p, void *ctx) {
 static const scase *cur;
 static void draw(hxu_surface *s, hxu_canvas *c) { (void)s; cur->draw(c); }
 
-int main(void) {
-    P = hxu_path_new();
+static void run_case(int k) {
     static float want[SW * SW];
-    printf("shapes (tessellated here, rasterised in software):\n");
-    for (int k = 0; k < NCASES; k++) {
-        if (!cases[k].path) continue;
-        cur = &cases[k];
-        hxu *ui = hxu_open(&(hxu_desc){ .title = "shapes", .width = D(SW), .height = D(SW), .dpi = 96 });
-        hxu_surface_new(hxu_root(ui), &(hxu_surface_desc){ .name = "case", .anchor = HXU_STRETCH, .draw = draw,
-                                                          .flags = cur->cache ? HXU_CACHE : 0 });
-        hxu_null_log *L = hxu_null_log_of(ui);
-        L->path_fn = on_path;
-        memset(img, 0, sizeof img);
-        memset(sten, 0, sizeof sten);
-        memset(mark, 0, sizeof mark);
-        paths = 0;
-        hxu_step(ui, 0);
-        int stray = 0;
-        for (int i = 0; i < SW * SW; i++) stray += sten[i] != 0 || mark[i] != 0;
-        CHECK(paths >= 1, "%s: drawn as a path", cur->name);
-        CHECK(stray == 0, "%s: the stencil is left clear (%d px set)", cur->name, stray);
-        reference(cur, want);
-        CHECK(!compare(cur, img, want, "sw"), "%s matches its reference", cur->name);
-        if (getenv("SHAPES_DUMP")) {        /* the case, the reference and where they differ, side by side */
-            char fn[512];
-            snprintf(fn, sizeof fn, "%s/sw%02d.pgm", getenv("SHAPES_DUMP"), k);
-            FILE *f = fopen(fn, "wb");
-            if (f) {
-                fprintf(f, "P5\n%d %d\n255\n", SW * 3, SW);
-                for (int y = 0; y < SW; y++)
-                    for (int x = 0; x < SW * 3; x++) {
-                        int i = y * SW + x % SW;
-                        float v = x < SW ? img[i] : x < 2 * SW ? want[i] : 0.5f + (img[i] - want[i]) * 2;
-                        fputc((int)(fminf(fmaxf(v, 0), 1) * 255 + 0.5f), f);
-                    }
-                fclose(f);
-            }
-        }
-        hxu_close(ui);
-    }
+    cur = &cases[k];
+    SETUP(cur->path, "%s: not a path case", cur->name);
+    P = hxu_path_new();
+    hxu *ui = hxu_open(&(hxu_desc){ .title = "shapes", .width = D(SW), .height = D(SW), .dpi = 96 });
+    SETUP(ui != NULL, "hxu_open failed");
+    hxu_surface_new(hxu_root(ui), &(hxu_surface_desc){ .name = "case", .anchor = HXU_STRETCH, .draw = draw,
+                                                      .flags = cur->cache ? HXU_CACHE : 0 });
+    hxu_null_log *L = hxu_null_log_of(ui);
+    L->path_fn = on_path;
+    memset(img, 0, sizeof img);
+    memset(sten, 0, sizeof sten);
+    memset(mark, 0, sizeof mark);
+    paths = 0;
+    hxu_step(ui, 0);
+    int stray = 0;
+    for (int i = 0; i < SW * SW; i++) stray += sten[i] != 0 || mark[i] != 0;
+    CHECK(paths >= 1, "%s: drawn as a path", cur->name);
+    CHECK(stray == 0, "%s: the stencil is left clear (%d px set)", cur->name, stray);
+    reference(cur, want);
+    CHECK(!compare(cur, img, want, "sw"), "%s matches its reference", cur->name);
+    char fn[1024];
+    snprintf(fn, sizeof fn, "%s/sw%02d.pgm", hxtests_dir(), k);
+    write_side_by_side(fn, img, want);
+    hxu_close(ui);
     hxu_path_free(P);
-    printf(fails ? "shapes: %d of %d FAILED\n" : "shapes: %d checks ok\n", fails ? fails : checks, checks);
-    return fails != 0;
 }
+
+#define SHAPE_TEST(k, name) HXTEST(name) { run_case(k); }
+SHAPE_PATH_CASES(SHAPE_TEST)
+
+HXTESTS_MAIN()

@@ -8,7 +8,9 @@
  *  size mid-stream with pictures held across it, closing while the caller
  *  still holds pictures, and no file descriptor left open.
  *
- *    v4l2 packs-dir          needs: sudo modprobe vicodec   (skips without it)
+ *  Needs: sudo modprobe vicodec (without it every test passes with a note).
+ *  The pack comes from HXU_TEST_PACKS or, without it, the directory the
+ *  Makefile built it in (TEST_PACKS).
  *
  *  Built with -DWITH_HXUI (and hxui's core and X11 platform), it also draws
  *  the zero-copy pictures through hxui's EGL import and reads the window
@@ -17,6 +19,9 @@
  *  Public domain (CC0). No warranty.
  * ============================================================ */
 #define _GNU_SOURCE
+#define HXTESTS_IMPLEMENTATION
+#define HXTESTS_SUITE "v4l2"
+#include "check.h"
 #include "hxc_pack.h"
 #ifdef WITH_HXUI
 #include "hxui.h"
@@ -38,8 +43,11 @@
 #define V4L2_PIX_FMT_FWHT v4l2_fourcc('F', 'W', 'H', 'T')
 #endif
 
-static int fails, checks;
-#define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+#ifndef TEST_PACKS
+#define TEST_PACKS "build/packs/linux-x86_64"
+#endif
+
+HXUI_TESTS_NO_LEAK_CHECK
 
 static int open_fds(void) {
     DIR *d = opendir("/proc/self/fd");
@@ -170,7 +178,7 @@ static int encode(const pic *pics, int n, packet *out) {
     }
     ok = 1;
 done:
-    if (!ok) printf("v4l2: vicodec's encoder: %s\n", errno ? strerror(errno) : "a format it won't take");
+    if (!ok) hxtests_note("vicodec's encoder: %s", errno ? strerror(errno) : "a format it won't take");
     close(fd);                                  /* unmapped with the process; a test */
     return ok ? 0 : -1;
 }
@@ -258,7 +266,7 @@ static hxc_decoder *open_fwht(int w, int h, int gpu) {
     char err[256];
     hxc_params p = { .codec = "fwht", .kind = HXC_VIDEO, .width = w, .height = h, .gpu = gpu };
     hxc_decoder *d = api->open(&p, err, sizeof err);
-    if (!d) printf("  open: %s\n", err);
+    if (!d) hxtests_note("open: %s", err);
     return d;
 }
 
@@ -339,10 +347,10 @@ static uint32_t *shot(hxu *ui, int *n) {
 #define DH 384
 static void drawn(const packet *pk) {
     hxu *ui = hxu_open(&(hxu_desc){ .title = "v4l2", .width = HXU_DP(DW / 2), .height = HXU_DP(DH / 2) });
-    if (!ui) { printf("  drawn: no display, skipped\n"); return; }
+    if (!ui) { hxtests_note("drawn: no display, skipped"); return; }
     hxu_set_draw(hxu_root(ui), draw);
     if (!(hxu_gpu_pictures(ui) & HXU_GPU_DMABUF)) {
-        printf("  drawn: this window can't take GPU pictures, skipped\n");
+        hxtests_note("drawn: this window can't take GPU pictures, skipped");
         hxu_close(ui);
         return;
     }
@@ -389,7 +397,7 @@ static void drawn(const packet *pk) {
         }
     }
     while (qn > 0) { qn--; q[qn]->release(q[qn]); }
-    printf("  drawn: %d pictures, %d of %d imported by EGL, %d compared with the copies: worst %d\n",
+    hxtests_note("drawn: %d pictures, %d of %d imported by EGL, %d compared with the copies: worst %d",
            frames, imported, tried, compared, worst);
     CHECK(imported == tried && tried > 0, "drawn: EGL imports the device's DMA-BUFs (%d of %d)", imported, tried);
     CHECK(compared >= 3 && worst <= 2, "drawn: zero-copy looks as the copies do (worst %d over %d)", worst, compared);
@@ -403,36 +411,46 @@ static void drawn(const packet *pk) {
 }
 #endif
 
-int main(int argc, char **argv) {
-    if (argc < 2) { fprintf(stderr, "usage: v4l2 packs-dir\n"); return 2; }
-    static pic a[N], b[N], ab[N];
-    static packet pa[N], pb[N], pab[N];
-    for (int i = 0; i < N; i++) { make_pic(&a[i], 640, 368, i); make_pic(&b[i], 720, 384, i % 10);   /* vicodec's least is 640x360 */ }
-    if (encode(a, N, pa) < 0 || encode(b, N, pb) < 0) {
-        printf("v4l2: no vicodec encoder (sudo modprobe vicodec): skipped\n");
-        return 0;
+/* ---- the tests --------------------------------------------------------------- */
+
+static pic a[N], b[N];
+static packet pa[N], pb[N];
+static int encoded;             /* 1: a and b through vicodec's encoder; -1: there's none */
+static char load_err[256];
+
+/* the pictures, encoded once, and the pack loaded; 0 (and a note) without vicodec */
+static int setup(void) {
+    if (!encoded) {
+        for (int i = 0; i < N; i++) { make_pic(&a[i], 640, 368, i); make_pic(&b[i], 720, 384, i % 10);   /* vicodec's least is 640x360 */ }
+        encoded = encode(a, N, pa) < 0 || encode(b, N, pb) < 0 ? -1 : 1;
     }
-    char err[256];
-    api = hxc_load(argv[1], "hxc_v4l2", err, sizeof err);
-    if (!api) { printf("FAIL %s\n", err); return 1; }
+    if (encoded < 0) { hxtests_note("no vicodec encoder (sudo modprobe vicodec): skipped"); return 0; }
+    if (!api) api = hxc_load(getenv("HXU_TEST_PACKS") ? getenv("HXU_TEST_PACKS") : TEST_PACKS, "hxc_v4l2", load_err, sizeof load_err);
+    SETUP(api != NULL, "%s", load_err);
+    return 1;
+}
+
+#define V4L2_INPUTS .inputs = { "build/packs/*/hxc_v4l2.so" }
+
+/* copied out: every picture, its time, then the end; then a seek */
+HXTEST(copied_out_and_a_seek, V4L2_INPUTS) {
+    if (!setup()) return;
     int fds0 = open_fds();
     int keys = 0;
     for (int i = 0; i < N; i++) keys += pa[i].key;
-    printf("v4l2: %d pictures encoded by vicodec, %d of them key frames\n", N, keys);
-
-    /* copied out: every picture, its time, then the end */
+    hxtests_note("%d pictures encoded by vicodec, %d of them key frames", N, keys);
     {
         got g = { .want = a };
         hxc_decoder *d = open_fwht(640, 368, 0);
         CHECK(d, "opens");
         if (d) {
-            printf("  backend: %s\n", api->backend(d));
+            hxtests_note("backend: %s", api->backend(d));
             CHECK(run(d, pa, 0, N, 1, &g) == HXC_END, "drained to the end");
             CHECK(g.n == N, "copied: %d pictures of %d", g.n, N);
             CHECK(in_order(&g, 0), "copied: every time comes back, in order");
             CHECK(g.w[0] == 640 && g.h[0] == 368, "copied: 640x368 (got %dx%d)", g.w[0], g.h[0]);
             CHECK(worst(&g) < TOL, "copied: within %.1f levels of what went in (worst %.2f)", TOL, worst(&g));
-            printf("  copied: %d pictures, worst mean difference %.2f levels\n", g.n, worst(&g));
+            hxtests_note("copied: %d pictures, worst mean difference %.2f levels", g.n, worst(&g));
             hxc_frame f;
             CHECK(api->receive(d, &f) == HXC_END, "stays ended");
 
@@ -451,8 +469,13 @@ int main(int argc, char **argv) {
             api->close(d);
         }
     }
+    CHECK(open_fds() == fds0, "no file descriptor left open (%d, was %d)", open_fds(), fds0);
+}
 
-    /* zero-copy: DMA-BUFs, read back through them; a few held at a time, as hxui does */
+/* zero-copy: DMA-BUFs, read back through them; a few held at a time, as hxui does */
+HXTEST(zero_copy, V4L2_INPUTS) {
+    if (!setup()) return;
+    int fds0 = open_fds();
     {
         got g = { .want = a, .keep = 5 };
         hxc_decoder *d = open_fwht(640, 368, HXC_GPU_DMABUF);
@@ -463,12 +486,12 @@ int main(int argc, char **argv) {
             CHECK(gpu, "zero-copy: pictures come as DMA-BUFs");
             if (gpu) {
                 hxc_gpu *p = g.held[0];
-                printf("  zero-copy: Y pitch %u, UV at %u pitch %u, %s\n", p->plane[0].pitch, p->plane[1].offset,
+                hxtests_note("zero-copy: Y pitch %u, UV at %u pitch %u, %s", p->plane[0].pitch, p->plane[1].offset,
                        p->plane[1].pitch, p->plane[0].fd == p->plane[1].fd ? "one fd" : "two fds");
             }
             CHECK(g.n == N && in_order(&g, 0), "zero-copy: %d pictures in order (got %d)", N, g.n);
             CHECK(worst(&g) < TOL, "zero-copy: right pictures through the DMA-BUF (worst %.2f)", worst(&g));
-            printf("  zero-copy: %d pictures, worst mean difference %.2f levels\n", g.n, worst(&g));
+            hxtests_note("zero-copy: %d pictures, worst mean difference %.2f levels", g.n, worst(&g));
             /* closing with pictures still out: they stay good, and let go after */
             api->close(d);
             double e = g.nheld ? gpu_diff(&a[index_of(g.pts[g.n - 1])], g.held[g.nheld - 1]) : 1e9;
@@ -476,8 +499,15 @@ int main(int argc, char **argv) {
             let_go(&g);
         }
     }
+    CHECK(open_fds() == fds0, "no file descriptor left open (%d, was %d)", open_fds(), fds0);
+}
 
-    /* the size changes mid-stream (640x368, then 720x384), a picture held across the change */
+/* the size changes mid-stream (640x368, then 720x384), a picture held across the change */
+HXTEST(a_size_change, V4L2_INPUTS) {
+    if (!setup()) return;
+    static pic ab[N];
+    static packet pab[N];
+    int fds0 = open_fds();
     {
         for (int i = 0; i < N / 2; i++) { ab[i] = a[i]; pab[i] = pa[i]; }
         for (int i = N / 2; i < N; i++) { ab[i] = b[i - N / 2]; pab[i] = pb[i - N / 2]; }   /* the second from its start */
@@ -492,35 +522,41 @@ int main(int argc, char **argv) {
             CHECK(at == N / 2 && g.w[0] == 640 && g.w[N - 1] == 720 && g.h[N - 1] == 384,
                   "size change: 640x368 then 720x384 from picture %d (changed at %d, ends %dx%d)", N / 2, at, g.w[g.n - 1], g.h[g.n - 1]);
             CHECK(worst(&g) < TOL, "size change: right pictures on both sides (worst %.2f)", worst(&g));
-            printf("  size change: at picture %d, worst mean difference %.2f levels\n", at, worst(&g));
+            hxtests_note("size change: at picture %d, worst mean difference %.2f levels", at, worst(&g));
             let_go(&g);
             api->close(d);
         } else {
-            printf("  size change: skipped (%s)\n", d ? "the second stream doesn't start on a key frame" : "won't open");
+            hxtests_note("size change: skipped (%s)", d ? "the second stream doesn't start on a key frame" : "won't open");
             if (d) api->close(d);
         }
     }
+    CHECK(open_fds() == fds0, "no file descriptor left open (%d, was %d)", open_fds(), fds0);
+}
 
-    /* something it doesn't decode, and nothing left open */
+/* something it doesn't decode */
+HXTEST(turns_down_what_it_cant_decode, V4L2_INPUTS) {
+    if (!setup()) return;
     {
+        char err[256];
         hxc_params p = { .codec = "aac", .kind = HXC_AUDIO };
         CHECK(!api->open(&p, err, sizeof err), "turns down sound");
         hxc_params q = { .codec = "theora", .kind = HXC_VIDEO };
         CHECK(!api->open(&q, err, sizeof err), "turns down a codec it doesn't know");
     }
-    CHECK(open_fds() == fds0, "no file descriptor left open (%d, was %d)", open_fds(), fds0);
+}
+
 #ifdef WITH_HXUI
+/* the zero-copy pictures drawn through hxui's EGL import, against the copies */
+HXTEST(drawn_through_hxui, .lock = "gpu", V4L2_INPUTS) {
+    if (!setup()) return;
     {
         static pic dpic[N];
         static packet dpk[N];
         for (int i = 0; i < N; i++) make_pic(&dpic[i], DW, DH, i);
-        if (encode(dpic, N, dpk) == 0) drawn(dpk);   /* after: the window's GL driver keeps files of its own */
+        if (encode(dpic, N, dpk) == 0) drawn(dpk);
         for (int i = 0; i < N; i++) { free(dpic[i].yuv); free(dpk[i].data); }
     }
+}
 #endif
 
-    for (int i = 0; i < N; i++) { free(a[i].yuv); free(b[i].yuv); free(pa[i].data); free(pb[i].data); }
-    hxc_unload_all();
-    printf(fails ? "v4l2: %d of %d FAILED\n" : "v4l2: %d checks ok\n", fails ? fails : checks, checks);
-    return fails != 0;
-}
+HXTESTS_MAIN()
