@@ -103,6 +103,7 @@ enum {
     HXU_EV_FRAME,          /* "frame"         hxu_frame, HXU_FRAME surfaces only */
     HXU_EV_CLOSE,          /* "close"         to the root; unhandled, it quits */
     HXU_EV_DPI,            /* "dpi"           float dpi, to the root */
+    HXU_EV_WAKE,           /* "wake"          uint64_t: the hxu_wake_at time reached, to the root */
     HXU_EV_BUILTIN_COUNT
 };
 
@@ -126,7 +127,7 @@ typedef struct {
     uint8_t  button;         /* the one that changed (down/up) */
     uint8_t  buttons;        /* held: bit (b - 1) */
     uint16_t mods;
-    int32_t  wheel_x, wheel_y;   /* steps; + is right / down */
+    int32_t  wheel_x, wheel_y;   /* 120 a notch (as on Windows), less for smooth scrolling; + is right / down */
 } hxu_pointer;
 
 /* Keys: printable keys are their unshifted Unicode code point ('a', '1'),
@@ -251,6 +252,40 @@ uintptr_t hxu_window_handle(hxu *ui);                /* from a pointer.down on y
 enum { HXU_EDGE_LEFT = 1, HXU_EDGE_RIGHT = 2, HXU_EDGE_TOP = 4, HXU_EDGE_BOTTOM = 8 };
 void hxu_window_begin_resize(hxu *ui, int edges);
 
+/* ---- waking at a time ---------------------------------------------------------
+ * hxu_step's blocking wait ends at time_us (hxu_time_us time), and the root
+ * gets "wake" with that time. One time is kept: the earliest asked for,
+ * cleared once it's reached. Timers (a caret's blink, a key held down) are
+ * built on top: ask for the next deadline again from the "wake" handler.
+ * Owner thread (or inside hxu_lock). */
+void hxu_wake_at(hxu *ui, uint64_t time_us);
+
+/* ---- the mouse cursor ---------------------------------------------------------
+ * The pointer's shape over the window, until set again. There is no
+ * per-surface cursor: set it from your own enter/leave handlers. */
+enum {
+    HXU_CURSOR_ARROW, HXU_CURSOR_TEXT, HXU_CURSOR_HAND,
+    HXU_CURSOR_RESIZE_H,      /* left-right */
+    HXU_CURSOR_RESIZE_V,      /* up-down */
+    HXU_CURSOR_RESIZE_NWSE,   /* top-left to bottom-right */
+    HXU_CURSOR_RESIZE_NESW,   /* top-right to bottom-left */
+    HXU_CURSOR_MOVE, HXU_CURSOR_WAIT, HXU_CURSOR_CROSSHAIR, HXU_CURSOR_NOT_ALLOWED,
+    HXU_CURSOR_NONE,          /* hidden */
+    HXU_CURSOR_COUNT
+};
+void hxu_set_cursor(hxu *ui, int shape);
+
+/* ---- the clipboard ------------------------------------------------------------
+ * UTF-8 as it is: line endings aren't changed. Without a system clipboard
+ * (the headless and KMS platforms) it's a buffer kept by the UI. On X11 the
+ * text is offered while this program owns the clipboard, and goes when it
+ * quits. Owner thread. */
+int   hxu_clipboard_set(hxu *ui, const char *utf8, int bytes);   /* bytes < 0: to the NUL. 0 ok, -1 failed */
+/* A copy, NUL-terminated, length in *bytes (may be NULL); free it with
+ * hxu_free. NULL if the clipboard holds no text. */
+char *hxu_clipboard_get(hxu *ui, size_t *bytes);
+void  hxu_free(void *p);
+
 /* ---- threads ------------------------------------------------------------- */
 int  hxu_post(hxu *ui, void (*fn)(hxu *ui, void *arg), void *arg);   /* any thread; -1 if full */
 void hxu_lock(hxu *ui);                                            /* any other thread */
@@ -260,7 +295,7 @@ void hxu_unlock(hxu *ui);
  * The platform feeds input here; so can a bare-metal host (USB HID) or a
  * test. Pixel coordinates are the window's. */
 void hxu_feed_pointer(hxu *ui, hxu_evt type, float x_px, float y_px, int button, uint16_t mods);
-void hxu_feed_wheel(hxu *ui, float x_px, float y_px, int32_t dx, int32_t dy, uint16_t mods);
+void hxu_feed_wheel(hxu *ui, float x_px, float y_px, int32_t dx, int32_t dy, uint16_t mods);   /* 120 a notch */
 void hxu_feed_key(hxu *ui, hxu_evt type, uint32_t key, uint32_t scancode, uint16_t mods, int repeat);
 void hxu_feed_text(hxu *ui, const char *utf8);
 void hxu_feed_resize(hxu *ui, int w_px, int h_px);
@@ -409,7 +444,7 @@ hxu_unit hxu_draw_text(hxu_canvas *c, hxu_font *f, hxu_unit size, hxu_unit x, hx
  * by frame number. A replay finds the same surfaces in whatever layout,
  * size and DPI it runs at. Hover is not recorded.
  *
- *   # hxui 1
+ *   # hxui 2
  *   12 down /panel/ok 0.5 0.5 1
  *   14 up /panel/ok 0.5 0.5 1
  *   20 drag /slider/knob 0.6 0.5

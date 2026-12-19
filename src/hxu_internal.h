@@ -131,6 +131,10 @@ typedef struct hxu_plat {
        texture bound to GL_TEXTURE_2D (w x h texels); 0 ok. May be NULL. */
     int      (*gpu_types)(hxu *ui);
     int      (*gpu_bind)(hxu *ui, const hxu_gpu_picture *p, int plane, int w, int h);
+    /* the system clipboard; NULL: the core keeps a buffer of its own */
+    int      (*clip_set)(hxu *ui, const char *utf8, size_t n);   /* 0 ok */
+    char    *(*clip_get)(hxu *ui, size_t *n);                    /* HXU_MALLOC'd, NUL-terminated; NULL: none */
+    void     (*cursor)(hxu *ui, int shape);                      /* HXU_CURSOR_*; may be NULL */
 } hxu_plat;
 
 extern const hxu_plat hxu_platform;   /* the one compiled in */
@@ -205,6 +209,10 @@ struct hxu {
     uint32_t        frame;
     uint64_t        t0, last_us;
     uintptr_t       owner;
+    uint64_t        wake_at;          /* hxu_wake_at, hxu_time_us time; 0 none */
+    char           *clip;             /* the clipboard without a system one */
+    size_t          nclip;
+    int             cursor;           /* HXU_CURSOR_*, as last set */
 
     /* hxu_post */
     hxu_post_t     *q;

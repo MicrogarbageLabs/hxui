@@ -141,7 +141,7 @@ static void p_close(hxu *ui) {
 }
 
 static void p_pump(hxu *ui) { (void)ui; }
-static void p_wait(hxu *ui, int ms) { (void)ui; (void)ms; }
+static void p_wait(hxu *ui, int ms) { ND(ui)->log.waits++; ND(ui)->log.wait_ms = ms; }   /* returns at once */
 static void p_wake(hxu *ui) { (void)ui; }
 static void p_present(hxu *ui) { ND(ui)->presents++; }
 static void p_lock(hxu *ui) { pthread_mutex_lock(&ND(ui)->mtx); }
@@ -155,7 +155,8 @@ static uint64_t p_now(void) {
 
 const hxu_plat hxu_platform = {
     "null", p_open, p_close, p_pump, p_wait, p_wake, p_present, NULL, NULL, NULL,
-    p_lock, p_unlock, p_self, p_now, NULL, NULL, NULL
+    p_lock, p_unlock, p_self, p_now, NULL, NULL, NULL,
+    NULL, NULL, NULL   /* clipboard: the core's buffer; no cursor shapes */
 };
 
 hxu_null_log *hxu_null_log_of(hxu *ui) { return &ND(ui)->log; }

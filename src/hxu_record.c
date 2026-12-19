@@ -151,7 +151,7 @@ void hxu_record_start(hxu *ui, hxu_write_fn write, void *ctx) {
     r->write = write; r->ctx = ctx;
     r->recording = 1;
     r->rstart = ui->frame;
-    write(ctx, "# hxui 1");
+    write(ctx, "# hxui 2");          /* 2: wheel in 120ths of a notch (1: whole notches) */
 }
 
 void hxu_record_stop(hxu *ui) { if (ui->rec) ui->rec->recording = 0; }
@@ -208,7 +208,7 @@ static int hexval(char c) {
     return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
 }
 
-static int parse(char *line, op_t *o) {
+static int parse(char *line, op_t *o, int version) {
     memset(o, 0, sizeof *o);
     char *p = line, *t;
     uint32_t u;
@@ -223,6 +223,7 @@ static int parse(char *line, op_t *o) {
             if (num_u(tok(&p), &u)) o->mods = (uint16_t)u;
         } else if (o->kind == OP_WHEEL) {
             if (!num_i(tok(&p), &o->dx) || !num_i(tok(&p), &o->dy)) return 0;
+            if (version < 2) { o->dx *= 120; o->dy *= 120; }   /* recorded in whole notches */
             if (num_u(tok(&p), &u)) o->mods = (uint16_t)u;
         }
         return 1;
@@ -270,7 +271,7 @@ int hxu_replay(hxu *ui, const char *script) {
     int lines = 1;
     for (const char *c = script; *c; c++) lines += *c == '\n';
     if (!(r->ops = HXU_MALLOC(sizeof(op_t) * (size_t)lines))) return -1;
-    int bad = 0;
+    int bad = 0, version = 1;
     char *p = r->script;
     while (*p) {
         char *line = p;
@@ -278,9 +279,13 @@ int hxu_replay(hxu *ui, const char *script) {
         if (*p) *p++ = 0;
         char *q = line;
         while (*q == ' ' || *q == '\t' || *q == '\r') q++;
-        if (!*q || *q == '#') continue;
+        if (*q == '#') {
+            if (!strncmp(q, "# hxui ", 7) && q[7] >= '1' && q[7] <= '9') version = q[7] - '0';
+            continue;
+        }
+        if (!*q) continue;
         op_t o;
-        if (!parse(q, &o)) { bad++; continue; }
+        if (!parse(q, &o, version)) { bad++; continue; }
         int i = r->nops++;               /* keep them in frame order (stable) */
         while (i > 0 && r->ops[i - 1].frame > o.frame) { r->ops[i] = r->ops[i - 1]; i--; }
         r->ops[i] = o;

@@ -19,6 +19,7 @@ typedef struct {
 typedef struct {
     hxu_null_entry e[HXU_NULL_LOG];
     int n, dropped, frames, mask_updates, image_updates;
+    int waits, wait_ms;       /* how often the platform was asked to wait, and the last timeout (-1 forever) */
     /* every path as it's drawn, triangles and all (a test can rasterise them) */
     void (*path_fn)(const hxu_path_draw *p, void *ctx);
     void *path_ctx;

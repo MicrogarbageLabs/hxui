@@ -456,6 +456,119 @@ static void recorder(void) {
     hxu_close(ui3);
 }
 
+
+/* ---- waking at a time, the clipboard without a system one, cursors ------------ */
+static uint64_t woke[8];
+static int nwoke, rearm;
+static int on_wake(hxu_surface *s, hxu_event *e) {
+    if (e->type != HXU_EV_WAKE || nwoke >= 8) return 0;
+    woke[nwoke++] = *(uint64_t *)e->data;
+    if (rearm) { rearm--; hxu_wake_at(hxu_surface_ui(s), hxu_time_us(hxu_surface_ui(s)) + 2000); }
+    return 1;
+}
+
+static void wake_time(void) {
+    hxu *ui = open_ui(96, 100, 100);
+    hxu_set_handler(hxu_root(ui), on_wake);
+    hxu_null_log *L = hxu_null_log_of(ui);
+    hxu_step(ui, 1);                                   /* the first frame draws: no wait */
+    L->waits = 0;
+    hxu_step(ui, 1);
+    CHECK(L->waits == 1 && L->wait_ms == -1, "idle waits forever: %d waits, %d ms", L->waits, L->wait_ms);
+
+    uint64_t t = hxu_time_us(ui) + 30000;
+    hxu_wake_at(ui, t + 50000);
+    hxu_wake_at(ui, t);                                /* the earlier one wins */
+    hxu_wake_at(ui, t + 90000);
+    L->waits = 0;
+    hxu_step(ui, 1);
+    CHECK(L->waits == 1 && L->wait_ms > 0 && L->wait_ms <= 30, "the wait ends at the wake time: %d ms", L->wait_ms);
+    CHECK(nwoke == 0, "not woken early");
+    while (nwoke == 0 && hxu_time_us(ui) < t + 1000000) hxu_step(ui, 1);   /* the null wait returns at once */
+    CHECK(nwoke == 1 && woke[0] == t && hxu_time_us(ui) >= t, "woken once at the time asked: %d", nwoke);
+    L->waits = 0;
+    hxu_step(ui, 1);
+    CHECK(nwoke == 1 && L->wait_ms == -1, "cleared once reached: %d, %d ms", nwoke, L->wait_ms);
+
+    rearm = 2;                                         /* a timer: the handler asks again */
+    hxu_wake_at(ui, hxu_time_us(ui) + 1000);
+    uint64_t until = hxu_time_us(ui) + 1000000;
+    while (nwoke < 4 && hxu_time_us(ui) < until) hxu_step(ui, 1);
+    CHECK(nwoke == 4 && woke[3] > woke[2] && woke[2] > woke[1], "a repeating timer from the handler: %d", nwoke);
+
+    hxu_wake_at(ui, 1);                                /* already past: no wait at all */
+    L->waits = 0;
+    hxu_step(ui, 1);
+    CHECK(L->waits == 0 && nwoke == 5, "a past time: no wait, woken now: %d waits, %d", L->waits, nwoke);
+    CHECK(!strcmp(hxu_event_name(ui, HXU_EV_WAKE), "wake") && hxu_event_id(ui, "wake") == HXU_EV_WAKE, "\"wake\" is built in");
+    hxu_close(ui);
+}
+
+static void clipboard(void) {
+    hxu *ui = open_ui(96, 100, 100);
+    size_t n = 99;
+    CHECK(hxu_clipboard_get(ui, &n) == NULL && n == 0, "empty at first");
+    CHECK(!hxu_clipboard_set(ui, "line one\r\nline two\n", -1), "set");
+    char *c = hxu_clipboard_get(ui, &n);
+    CHECK(c && n == 19 && !strcmp(c, "line one\r\nline two\n"), "line endings as they were: %zu \"%s\"", n, c ? c : "");
+    hxu_free(c);
+    CHECK(!hxu_clipboard_set(ui, "h\xC3\xA9llo\0hidden", 6), "set by length");
+    c = hxu_clipboard_get(ui, NULL);
+    CHECK(c && !strcmp(c, "h\xC3\xA9llo"), "by length, NUL-terminated: \"%s\"", c ? c : "");
+    hxu_free(c);
+    char big[100000];
+    for (size_t i = 0; i < sizeof big; i++) big[i] = (char)('a' + i % 26);
+    CHECK(!hxu_clipboard_set(ui, big, (int)sizeof big), "set a big one");
+    c = hxu_clipboard_get(ui, &n);
+    CHECK(c && n == sizeof big && !memcmp(c, big, sizeof big) && !c[n], "a big one back: %zu", n);
+    hxu_free(c);
+    CHECK(!hxu_clipboard_set(ui, "", 0), "set empty");
+    c = hxu_clipboard_get(ui, &n);
+    CHECK(c && n == 0 && !c[0], "empty text is still text");
+    hxu_free(c);
+    for (int s = -1; s <= HXU_CURSOR_COUNT; s++) hxu_set_cursor(ui, s);   /* no cursor here: nothing breaks */
+    hxu_close(ui);                                     /* frees the buffer (the leak checker would say) */
+}
+
+
+/* ---- wheel units: 120 a notch; recordings from before (# hxui 1) were whole notches ---- */
+static int wheel_seen[4][2], nwheel;
+static int on_wheel(hxu_surface *s, hxu_event *e) {
+    (void)s;
+    if (e->type != HXU_EV_WHEEL || nwheel >= 4) return 0;
+    hxu_pointer *p = e->data;
+    wheel_seen[nwheel][0] = p->wheel_x; wheel_seen[nwheel][1] = p->wheel_y; nwheel++;
+    return 1;
+}
+static char wrec[512];
+static void wrec_line(void *ctx, const char *line) { (void)ctx; strncat(wrec, line, sizeof wrec - strlen(wrec) - 2); strcat(wrec, "\n"); }
+
+static void wheel_units(void) {
+    hxu *ui = open_ui(96, 100, 100);
+    hxu_surface_new(hxu_root(ui), &(hxu_surface_desc){ .name = "w", .anchor = HXU_STRETCH, .on = on_wheel });
+    hxu_step(ui, 0);
+    wrec[0] = 0;
+    hxu_record_start(ui, wrec_line, NULL);
+    hxu_feed_wheel(ui, 50, 50, 30, -120, 0);
+    hxu_step(ui, 0);
+    hxu_record_stop(ui);
+    CHECK(nwheel == 1 && wheel_seen[0][0] == 30 && wheel_seen[0][1] == -120, "fed as given: %d %d", wheel_seen[0][0], wheel_seen[0][1]);
+    CHECK(strstr(wrec, "# hxui 2\n") && strstr(wrec, " 30 -120 "), "recorded as version 2, in 120ths:\n%s", wrec);
+    nwheel = 0;
+    CHECK(hxu_replay(ui, "# hxui 1\n1 wheel /w 0.5 0.5 0 2 0\n") == 0, "a version 1 script parses");
+    for (int i = 0; i < 5; i++) hxu_step(ui, 0);
+    CHECK(nwheel == 1 && wheel_seen[0][1] == 240, "version 1 notches become 120ths: %d", wheel_seen[0][1]);
+    nwheel = 0;
+    CHECK(hxu_replay(ui, "# hxui 2\n1 wheel /w 0.5 0.5 -7 15 0\n") == 0, "a version 2 script parses");
+    for (int i = 0; i < 5; i++) hxu_step(ui, 0);
+    CHECK(nwheel == 1 && wheel_seen[0][0] == -7 && wheel_seen[0][1] == 15, "version 2 as it is: %d %d", wheel_seen[0][0], wheel_seen[0][1]);
+    nwheel = 0;
+    hxu_replay(ui, "1 wheel /w 0.5 0.5 0 1 0\n");    /* no header: as before, notches */
+    for (int i = 0; i < 5; i++) hxu_step(ui, 0);
+    CHECK(nwheel == 1 && wheel_seen[0][1] == 120, "no header: notches: %d", wheel_seen[0][1]);
+    hxu_close(ui);
+}
+
 int main(void) {
     layout();
     dpi();
@@ -465,6 +578,9 @@ int main(void) {
     freeing();
     threads();
     recorder();
+    wake_time();
+    clipboard();
+    wheel_units();
     printf(fails ? "core: %d of %d FAILED\n" : "core: %d checks ok\n", fails ? fails : checks, checks);
     return fails != 0;
 }

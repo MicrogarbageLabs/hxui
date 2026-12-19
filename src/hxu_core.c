@@ -39,7 +39,7 @@ static void *zalloc(size_t n) {
 
 static const char *BUILTIN[HXU_EV_BUILTIN_COUNT] = {
     "", "pointer.down", "pointer.up", "pointer.move", "wheel", "enter", "leave",
-    "key.down", "key.up", "text", "focus", "blur", "resize", "frame", "close", "dpi"
+    "key.down", "key.up", "text", "focus", "blur", "resize", "frame", "close", "dpi", "wake"
 };
 
 hxu_evt hxu_event_id(hxu *ui, const char *name) {
@@ -950,17 +950,43 @@ static void send_frames(hxu_surface *s, hxu_frame *f) {
     if (s->flags & HXU_FRAME) send_only(s, HXU_EV_FRAME, f, sizeof *f);
 }
 
+/* ms until the hxu_wake_at time, rounded up, no more than cap (-1: no cap) */
+static int wake_ms(hxu *ui, int cap) {
+    if (!ui->wake_at) return cap;
+    uint64_t now = ui->plat->now_us() - ui->t0;
+    if (ui->wake_at <= now) return 0;
+    uint64_t ms = (ui->wake_at - now + 999) / 1000;
+    if (cap >= 0 && ms > (uint64_t)cap) return cap;
+    return ms > 0x7FFFFFFF ? 0x7FFFFFFF : (int)ms;
+}
+
+static void wake_due(hxu *ui) {
+    if (!ui->wake_at || ui->plat->now_us() - ui->t0 < ui->wake_at) return;
+    uint64_t t = ui->wake_at;
+    ui->wake_at = 0;                       /* the handler may ask for the next one */
+    send_only(ui->root, HXU_EV_WAKE, &t, sizeof t);
+}
+
+void hxu_wake_at(hxu *ui, uint64_t time_us) {
+    if (!time_us) time_us = 1;             /* 0 means none */
+    if (!ui->wake_at || time_us < ui->wake_at) ui->wake_at = time_us;
+}
+
 int hxu_step(hxu *ui, int wait) {
     if (ui->quitting) return 0;
     int anim = frame_wanted(ui->root) || hxu_replaying(ui);
     if (wait && !ui->dirty && !ui->layout_dirty && !anim && !posts_waiting(ui)) {
-        ui->plat->unlock(ui);
-        ui->plat->wait(ui, -1);
-        ui->plat->lock(ui);
+        int ms = wake_ms(ui, -1);
+        if (ms) {
+            ui->plat->unlock(ui);
+            ui->plat->wait(ui, ms);
+            ui->plat->lock(ui);
+        }
     }
     ui->plat->pump(ui);
     hxu__rec_tick(ui);
     drain(ui);
+    wake_due(ui);
     uint64_t now = ui->plat->now_us();
     if (anim) {
         hxu_frame f = { ui->frame, (uint32_t)(now - ui->last_us), now - ui->t0 };
@@ -976,7 +1002,7 @@ int hxu_step(hxu *ui, int wait) {
         ui->plat->lock(ui);
     } else if (wait && anim) {             /* nothing to draw, but time must pass */
         ui->plat->unlock(ui);
-        ui->plat->wait(ui, 16);
+        ui->plat->wait(ui, wake_ms(ui, 16));
         ui->plat->lock(ui);
     }
     ui->frame++;
@@ -1016,6 +1042,40 @@ int hxu_screenshot(hxu *ui, uint32_t *argb) {
     render(ui);
     ui->dirty = 1;                        /* the next step still presents a fresh frame */
     return ui->gfx->read(ui, argb);
+}
+
+/* ---- cursor and clipboard ---------------------------------------------------- */
+
+void hxu_set_cursor(hxu *ui, int shape) {
+    if (shape < 0 || shape >= HXU_CURSOR_COUNT || shape == ui->cursor) return;
+    ui->cursor = shape;
+    if (ui->plat->cursor) ui->plat->cursor(ui, shape);
+}
+
+void hxu_free(void *p) { HXU_FREE(p); }
+
+int hxu_clipboard_set(hxu *ui, const char *utf8, int bytes) {
+    if (!utf8) { utf8 = ""; bytes = 0; }
+    size_t n = bytes < 0 ? hxu__strlen(utf8) : (size_t)bytes;
+    if (ui->plat->clip_set) return ui->plat->clip_set(ui, utf8, n);
+    char *c = HXU_MALLOC(n + 1);
+    if (!c) return -1;
+    memcpy(c, utf8, n);
+    c[n] = 0;
+    HXU_FREE(ui->clip);
+    ui->clip = c; ui->nclip = n;
+    return 0;
+}
+
+char *hxu_clipboard_get(hxu *ui, size_t *bytes) {
+    if (bytes) *bytes = 0;
+    if (ui->plat->clip_get) return ui->plat->clip_get(ui, bytes);
+    if (!ui->clip) return NULL;
+    char *c = HXU_MALLOC(ui->nclip + 1);
+    if (!c) return NULL;
+    memcpy(c, ui->clip, ui->nclip + 1);
+    if (bytes) *bytes = ui->nclip;
+    return c;
 }
 
 uintptr_t hxu_window_handle(hxu *ui) { return ui && ui->plat->handle ? ui->plat->handle(ui) : 0; }
@@ -1071,6 +1131,7 @@ void hxu_close(hxu *ui) {
     hxu__rec_free(ui);
     hxu__text_free(ui);
     hxu__path_free(ui);
+    HXU_FREE(ui->clip);
     for (uint32_t i = 0; i < ui->nnames; i++) HXU_FREE(ui->names[i]);
     HXU_FREE(ui->names);
     HXU_FREE(ui->q);
