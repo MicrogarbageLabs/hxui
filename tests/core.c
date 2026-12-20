@@ -341,6 +341,7 @@ static void bump(hxu *ui, void *arg) { (void)ui; (void)arg; atomic_fetch_add(&po
 static hxu *TU;
 static hxu_surface *TS;
 static atomic_int locked_ok;
+static atomic_int posters_done;
 
 static void *poster(void *arg) {
     (void)arg;
@@ -351,6 +352,7 @@ static void *poster(void *arg) {
         hxu_unlock(TU);
         atomic_fetch_add(&locked_ok, 1);
     }
+    atomic_fetch_add(&posters_done, 1);
     return NULL;
 }
 
@@ -359,8 +361,15 @@ HXTEST(threads) {
     TS = hxu_surface_new(hxu_root(TU), &(hxu_surface_desc){ .name = "t", .anchor = HXU_STRETCH, .draw = draw_a });
     pthread_t th[3];
     for (int i = 0; i < 3; i++) pthread_create(&th[i], NULL, poster, NULL);
-    for (int k = 0; k < 200000 && (atomic_load(&posted) < 6000 || atomic_load(&locked_ok) < 150); k++) hxu_step(TU, 1);
+    /* until the posters finish, or 20 s: a count of steps is no measure, as a loaded
+       machine can run any number of them while the posters aren't scheduled */
+    uint64_t until = hxu_time_us(TU) + 20000000;
+    while (atomic_load(&posters_done) < 3 && hxu_time_us(TU) < until) hxu_step(TU, 1);
+    int gave_up = atomic_load(&posters_done) < 3;
+    if (gave_up) hxu_unlock(TU);            /* or a poster waiting in hxu_lock never returns to be joined */
     for (int i = 0; i < 3; i++) pthread_join(th[i], NULL);
+    if (gave_up) hxu_lock(TU);
+    CHECK(!gave_up, "the posters finished in 20 s");
     hxu_step(TU, 0);
     CHECK(atomic_load(&posted) == 6000, "posts run on the UI thread: %d", atomic_load(&posted));
     CHECK(atomic_load(&locked_ok) == 150, "locked access between frames: %d", atomic_load(&locked_ok));
