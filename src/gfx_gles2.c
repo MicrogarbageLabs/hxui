@@ -100,7 +100,7 @@ static const char *FS =
     "uniform sampler2D u_tex1;\n"   /* YUV: the U and V planes; Y is u_tex */
     "uniform sampler2D u_tex2;\n"
     "uniform vec4 u_yuv[3];\n"      /* rows of R, G, B from (Y, U, V, 1) */
-    "uniform float u_cut;\n"        /* path triangles under this coverage are dropped */
+    "uniform float u_cut;\n"        /* path triangles under this coverage are dropped (NO_CUT: none) */
     "uniform vec2 u_band;\n"        /* their coverage: u_band.x + u_band.y * theirs */
     "varying vec4 v_geo;\n"
     "varying vec4 v_params;\n"
@@ -304,6 +304,11 @@ static void g_scissor(hxu *ui, const int *r) {
 
 /* ---- paths: triangles, and the stencil ------------------------------------------- */
 
+/* u_cut when nothing is to be cut: below 0, not 0. A pixel centre on an outline has
+   coverage 0 there, which interpolation may make a hair negative (llvmpipe does): at a
+   cut of 0 that pixel would be discarded, and its soft edge left out */
+#define NO_CUT (-1.0f)
+
 /* a stencil on what's being drawn into: the window's, or a target's, made now */
 static int stencil_ready(gd *d) {
     gtarget *t = d->frame.tg;
@@ -405,7 +410,7 @@ static void g_path(hxu *ui, const hxu_path_draw *p) {
         d->gl.StencilOp(GL_KEEP, GL_KEEP, GL_INCR);
         d->gl.Uniform1f(d->u_cut, 0.996f);
         tris(d, p->edge, p->nedge, p);
-        d->gl.Uniform1f(d->u_cut, 0.0f);
+        d->gl.Uniform1f(d->u_cut, NO_CUT);
         tris(d, p->edge, p->nedge, p);
         d->gl.ColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
         d->gl.StencilFunc(GL_ALWAYS, 0, 0xFF);
@@ -754,7 +759,7 @@ int hxu_gles2_init(hxu *ui, void *(*getproc)(const char *)) {
     d->u_yuv[1] = d->gl.GetUniformLocation(d->prog, "u_yuv[1]");
     d->u_yuv[2] = d->gl.GetUniformLocation(d->prog, "u_yuv[2]");
     d->u_cut = d->gl.GetUniformLocation(d->prog, "u_cut");
-    d->gl.Uniform1f(d->u_cut, 0.0f);
+    d->gl.Uniform1f(d->u_cut, NO_CUT);
     d->u_band = d->gl.GetUniformLocation(d->prog, "u_band");
     d->gl.Uniform2f(d->u_band, 0.0f, 1.0f);
     d->cur_cs = -1;

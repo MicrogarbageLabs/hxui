@@ -331,6 +331,11 @@ static void g_scissor(hxu *ui, const int *r) {
 
 /* path triangles as one command: through a pipeline, a stencil reference, the
    coverage cut and band */
+/* the cut when nothing is to be cut: below 0, not 0. A pixel centre on an outline has
+   coverage 0 there, which interpolation may make a hair negative: at a cut of 0 it
+   would be discarded, and its soft edge left out */
+#define NO_CUT (-1.0f)
+
 static void tris(gd *d, int pl, int ref, float cut, float b0, float b1, const hxu_vtx *t, int n, const hxu_path_draw *p) {
     if (n <= 0) return;
     scmd *c = cmd_new(d, pl, 0, d->white, d->white, d->white);
@@ -356,19 +361,19 @@ static void g_path(hxu *ui, const hxu_path_draw *p) {
     gd *d = GD(ui);
     d->open = 0;
     if (p->nfill) {
-        tris(d, p->evenodd ? PL_WIND_EO : PL_WIND_NZ, 0, 0, 0, 1, p->fill, p->nfill, p);
-        tris(d, PL_EDGE_OUT, 0, 0, 0.5f, -1.0f, p->edge, p->nedge, p);
-        tris(d, PL_EDGE_OUT, 0, 0, 0.5f, -1.0f, p->edge2, p->nedge2, p);
-        tris(d, PL_EDGE_IN, 0x7F, 0, 0.5f, 1.0f, p->edge, p->nedge, p);
-        tris(d, PL_EDGE_IN, p->evenodd ? 0x7F : 0x01, 0, 0.5f, 1.0f, p->edge2, p->nedge2, p);
+        tris(d, p->evenodd ? PL_WIND_EO : PL_WIND_NZ, 0, NO_CUT, 0, 1, p->fill, p->nfill, p);
+        tris(d, PL_EDGE_OUT, 0, NO_CUT, 0.5f, -1.0f, p->edge, p->nedge, p);
+        tris(d, PL_EDGE_OUT, 0, NO_CUT, 0.5f, -1.0f, p->edge2, p->nedge2, p);
+        tris(d, PL_EDGE_IN, 0x7F, NO_CUT, 0.5f, 1.0f, p->edge, p->nedge, p);
+        tris(d, PL_EDGE_IN, p->evenodd ? 0x7F : 0x01, NO_CUT, 0.5f, 1.0f, p->edge2, p->nedge2, p);
         const hxu_vtx cover[6] = { { p->x0, p->y0, 1 }, { p->x1, p->y0, 1 }, { p->x1, p->y1, 1 },
                                    { p->x0, p->y0, 1 }, { p->x1, p->y1, 1 }, { p->x0, p->y1, 1 } };
-        tris(d, PL_COVER, 0, 0, 0, 1, cover, 6, p);
+        tris(d, PL_COVER, 0, NO_CUT, 0, 1, cover, 6, p);
     } else if (p->once) {
         tris(d, PL_ONCE_DRAW, 0, 0.996f, 0, 1, p->edge, p->nedge, p);
-        tris(d, PL_ONCE_DRAW, 0, 0, 0, 1, p->edge, p->nedge, p);
-        tris(d, PL_ONCE_CLEAR, 0, 0, 0, 1, p->edge, p->nedge, p);
-    } else tris(d, PL_QUAD, 0, 0, 0, 1, p->edge, p->nedge, p);
+        tris(d, PL_ONCE_DRAW, 0, NO_CUT, 0, 1, p->edge, p->nedge, p);
+        tris(d, PL_ONCE_CLEAR, 0, NO_CUT, 0, 1, p->edge, p->nedge, p);
+    } else tris(d, PL_QUAD, 0, NO_CUT, 0, 1, p->edge, p->nedge, p);
 }
 
 /* ---- frames, textures, targets ---------------------------------------------------- */
