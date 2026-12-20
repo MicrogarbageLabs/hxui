@@ -204,14 +204,13 @@ static void run(hxu *ui, const char *dir, const char *clip) {
 
 static void clip_test(const char *clip) {
     const char *dir = getenv("HXU_TEST_PACKS") ? getenv("HXU_TEST_PACKS") : TEST_PACKS;
-    if (access(clip, R_OK)) { hxtests_note("no %s: skipped", clip); return; }
+    if (access(clip, R_OK)) hxtests_skip("no %s", clip);
     hxu *ui = hxu_open(&(hxu_desc){ .title = "gpu", .width = HXU_DP(320), .height = HXU_DP(180) });
-    if (!ui) { hxtests_note("no display: skipped"); return; }
+    if (!ui) hxtests_skip("no display");
     hxu_set_draw(hxu_root(ui), draw);
     if (!(hxu_gpu_pictures(ui) & HXU_GPU_DMABUF)) {
-        hxtests_note("this window can't take GPU pictures (EGL DMA-BUF import): skipped");
         hxu_close(ui);
-        return;
+        hxtests_skip("this window can't take GPU pictures (EGL DMA-BUF import)");
     }
     for (int i = 0; i < 3; i++) hxu_step(ui, 0);
     int fd0 = open_fds();

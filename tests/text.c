@@ -2,7 +2,7 @@
  *  text.c -- fonts and text on the headless platform: measuring, carets,
  *  UTF-8, what gets drawn, the glyph cache, a tiny atlas overflowing,
  *  and fallback fonts. Uses the system's DejaVu Sans and Liberation Sans
- *  (skipped if they aren't there).
+ *  (the tests skip if they aren't there).
  *
  *  Public domain (CC0). No warranty.
  * ============================================================ */
@@ -48,13 +48,13 @@ static int quads(hxu *ui, int *first_x0) {
     return n;
 }
 
-/* DejaVu Sans and Liberation Sans, read once; NULL (and the test passes with a note) if they aren't there */
+/* DejaVu Sans and Liberation Sans, read once; the test is skipped if they aren't there */
 static void *dejavu, *lib;
 static size_t n1, n2;
 static int have_fonts(void) {
     if (!dejavu) dejavu = slurp("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", &n1);
     if (!lib) lib = slurp("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", &n2);
-    if (!dejavu || !lib) { hxtests_note("fonts not found, skipped"); return 0; }
+    if (!dejavu || !lib) hxtests_skip("fonts not found");
     return 1;
 }
 

@@ -347,12 +347,11 @@ static uint32_t *shot(hxu *ui, int *n) {
 #define DH 384
 static void drawn(const packet *pk) {
     hxu *ui = hxu_open(&(hxu_desc){ .title = "v4l2", .width = HXU_DP(DW / 2), .height = HXU_DP(DH / 2) });
-    if (!ui) { hxtests_note("drawn: no display, skipped"); return; }
+    if (!ui) hxtests_skip("drawn: no display");
     hxu_set_draw(hxu_root(ui), draw);
     if (!(hxu_gpu_pictures(ui) & HXU_GPU_DMABUF)) {
-        hxtests_note("drawn: this window can't take GPU pictures, skipped");
         hxu_close(ui);
-        return;
+        hxtests_skip("drawn: this window can't take GPU pictures");
     }
     for (int i = 0; i < 3; i++) hxu_step(ui, 0);
     hxc_decoder *z = open_fwht(DW, DH, HXC_GPU_DMABUF), *c = open_fwht(DW, DH, 0);
@@ -434,13 +433,13 @@ static packet pa[N], pb[N];
 static int encoded;             /* 1: a and b through vicodec's encoder; -1: there's none */
 static char load_err[256];
 
-/* the pictures, encoded once, and the pack loaded; 0 (and a note) without vicodec */
+/* the pictures, encoded once, and the pack loaded; the test is skipped without vicodec */
 static int setup(void) {
     if (!encoded) {
         for (int i = 0; i < N; i++) { make_pic(&a[i], 640, 368, i); make_pic(&b[i], 720, 384, i % 10);   /* vicodec's least is 640x360 */ }
         encoded = encode(a, N, pa) < 0 || encode(b, N, pb) < 0 ? -1 : 1;
     }
-    if (encoded < 0) { hxtests_note("no vicodec encoder (sudo modprobe vicodec): skipped"); return 0; }
+    if (encoded < 0) hxtests_skip("no vicodec encoder (sudo modprobe vicodec)");
     if (!api) api = hxc_load(getenv("HXU_TEST_PACKS") ? getenv("HXU_TEST_PACKS") : TEST_PACKS, "hxc_v4l2", load_err, sizeof load_err);
     SETUP(api != NULL, "%s", load_err);
     return 1;

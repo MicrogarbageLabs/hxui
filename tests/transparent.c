@@ -139,10 +139,10 @@ static int in_shape(XRectangle *r, int n, int x, int y) {
 
 static Display *dpy;
 
-/* libX11 and libXext, and the display; 0 (and a note) without them */
+/* libX11 and libXext, and the display; the test is skipped without them */
 static int have_x(void) {
     void *xl = dlopen("libX11.so.6", RTLD_NOW), *xe = dlopen("libXext.so.6", RTLD_NOW);
-    if (!xl || !xe) { hxtests_note("no libX11/libXext, skipped"); return 0; }
+    if (!xl || !xe) hxtests_skip("no libX11/libXext");
     *(void **)&X.XOpenDisplay = dlsym(xl, "XOpenDisplay");
     *(void **)&X.XMoveWindow = dlsym(xl, "XMoveWindow");
     *(void **)&X.XRaiseWindow = dlsym(xl, "XRaiseWindow");
@@ -151,7 +151,7 @@ static int have_x(void) {
     *(void **)&X.XDefaultRootWindow = dlsym(xl, "XDefaultRootWindow");
     *(void **)&X.XShapeGetRectangles = dlsym(xe, "XShapeGetRectangles");
     dpy = X.XOpenDisplay(NULL);
-    if (!dpy) { hxtests_note("no display, skipped"); return 0; }
+    if (!dpy) hxtests_skip("no display");
     return 1;
 }
 

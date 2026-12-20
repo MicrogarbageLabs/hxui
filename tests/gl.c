@@ -75,12 +75,12 @@ static void write_ppm(const char *path) {
     fclose(f);
 }
 
-/* the scene in a window at this DPI, drawn and read back into px; NULL (with a note) without a display.
+/* the scene in a window at this DPI, drawn and read back into px; the test is skipped without a display.
    check: the screenshot is one of the test's checks (the scene tests), or only a precondition */
 static hxu *run(float dpi, int check) {
     hxu *ui = hxu_open(&(hxu_desc){ .title = "hxui gl test", .width = HXU_DP(260), .height = HXU_DP(200),
                                     .background = HXU_RGB(16, 16, 16), .dpi = dpi, .flags = HXU_WIN_FIXED_SIZE });
-    if (!ui) { hxtests_note("no display, skipped"); return NULL; }
+    if (!ui) hxtests_skip("no display");
     static void *ttf; static size_t ttf_n;
     if (!ttf) {
         const char *path = getenv("HXU_FONT") ? getenv("HXU_FONT") : "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";

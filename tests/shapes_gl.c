@@ -24,10 +24,10 @@ static void draw(hxu_surface *s, hxu_canvas *c) { (void)s; cur->draw(c); }
 static void run_case(int k) {
     hxu *ui = hxu_open(&(hxu_desc){ .title = "shapes", .width = D(SW), .height = D(SW), .dpi = 96,
                                     .background = HXU_RGB(0, 0, 0), .flags = HXU_WIN_FIXED_SIZE });
-    if (!ui) { hxtests_note("no display, skipped"); return; }
+    if (!ui) hxtests_skip("no display");
     int w, h;
     hxu_size_px(ui, &w, &h);
-    if (w != SW || h != SW) { hxtests_note("the window is %dx%d, not %dx%d: skipped", w, h, SW, SW); hxu_close(ui); return; }
+    if (w != SW || h != SW) { hxu_close(ui); hxtests_skip("the window is %dx%d, not %dx%d", w, h, SW, SW); }
     P = hxu_path_new();
     uint32_t *px = malloc(sizeof *px * SW * SW);
     static float got[SW * SW], want[SW * SW];

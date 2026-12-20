@@ -71,12 +71,12 @@ static void on_pic(void *ctx, const uint8_t *const pl[3], const int st[3], int64
 
 static void run(int rgba, int use_packs) {
     const char *packs = NULL;
-    if (access(CLIP, R_OK)) { hxtests_note("no %s (make test-ffmpeg makes it): skipped", CLIP); return; }
+    if (access(CLIP, R_OK)) hxtests_skip("no %s (make test-ffmpeg makes it)", CLIP);
     if (use_packs) {
         packs = getenv("HXU_TEST_PACKS") ? getenv("HXU_TEST_PACKS") : TEST_PACKS;
         char list[1024];
         snprintf(list, sizeof list, "%s/packs.txt", packs);
-        if (access(list, R_OK)) { hxtests_note("no packs built in %s: skipped", packs); return; }
+        if (access(list, R_OK)) hxtests_skip("no packs built in %s", packs);
     }
     nb = nf = 0; bright = 0; last_loud = -1000000; last_v = -1; frames_seen = 0; apos = -1; v_backwards = 0;
     hxu_media_decoder d;

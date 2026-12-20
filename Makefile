@@ -5,7 +5,7 @@
 #
 #   make            tests, then the demo
 #   make test       core, text, shapes, media, audio (headless) and gl, shapes_gl (need a display; without
-#                   one they pass with a note), sanitized, run by hxci (HXCI=../hxci: built into build/hxci).
+#                   one they skip), sanitized, run by hxci (HXCI=../hxci: built into build/hxci).
 #                   media and audio need hxmix (HXMIX=../hxmix). HXCI_ARGS adds options: --affected (only
 #                   what changed files reach, from the compilers' depfiles), -j N, --junit FILE
 #   make test-alone the same test binaries without hxci: each runs its tests in one process, in order.
