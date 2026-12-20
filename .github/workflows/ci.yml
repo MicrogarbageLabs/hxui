@@ -74,7 +74,7 @@ jobs:
         with:
           msystem: UCRT64
           update: false
-          install: make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-mesa
+          install: make git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-mesa
       - name: Versions
         run: |
           gcc --version | head -n 1
