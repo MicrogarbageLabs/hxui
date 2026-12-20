@@ -1,8 +1,9 @@
 /* ============================================================
  *  text.c -- fonts and text on the headless platform: measuring, carets,
  *  UTF-8, what gets drawn, the glyph cache, a tiny atlas overflowing,
- *  and fallback fonts. Uses the system's DejaVu Sans and Liberation Sans
- *  (the tests skip if they aren't there).
+ *  and fallback fonts. Uses DejaVu Sans, and for the fallback a second font
+ *  (Liberation Sans, or Arial): the system's, or those in HXU_TEST_FONTS.
+ *  The tests skip without them.
  *
  *  Public domain (CC0). No warranty.
  * ============================================================ */
@@ -16,18 +17,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-static void *slurp(const char *path, size_t *n) {
-    FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    void *p = malloc((size_t)sz);
-    *n = fread(p, 1, (size_t)sz, f);
-    fclose(f);
-    return p;
-}
 
 static hxu_font *F, *L;
 static const char *drawn_text;
@@ -48,22 +37,22 @@ static int quads(hxu *ui, int *first_x0) {
     return n;
 }
 
-/* DejaVu Sans and Liberation Sans, read once; the test is skipped if they aren't there */
+/* DejaVu Sans, and a second font if there is one, read once; the test is skipped without DejaVu */
 static void *dejavu, *lib;
 static size_t n1, n2;
 static int have_fonts(void) {
-    if (!dejavu) dejavu = slurp("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", &n1);
-    if (!lib) lib = slurp("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", &n2);
-    if (!dejavu || !lib) hxtests_skip("fonts not found");
+    if (!dejavu) dejavu = test_font(&n1, DEJAVU_SANS);
+    if (!lib) lib = test_font(&n2, A_SECOND_FONT);
+    if (!dejavu) hxtests_skip("DejaVu Sans not found (HXU_TEST_FONTS: a folder with DejaVuSans.ttf)");
     return 1;
 }
 
-/* a 400 x 200 window with both fonts in it */
+/* a 400 x 200 window with the fonts in it (L: NULL without a second font) */
 static hxu *open_ui(void) {
     hxu *ui = hxu_open(&(hxu_desc){ .width = HXU_DP(400), .height = HXU_DP(200), .dpi = 96 });
     SETUP(ui != NULL, "hxu_open failed");
     F = hxu_font_new(ui, dejavu, n1, 0);
-    L = hxu_font_new(ui, lib, n2, 0);
+    L = lib ? hxu_font_new(ui, lib, n2, 0) : NULL;
     return ui;
 }
 
@@ -77,7 +66,7 @@ static void close_ui(hxu *ui) {
 HXTEST(fonts_load) {
     if (!have_fonts()) return;
     hxu *ui = open_ui();
-    CHECK(F && L, "fonts load");
+    CHECK(F && (L || !lib), "fonts load");
     CHECK(!hxu_font_new(ui, "not a font at all", 17, 0), "junk is refused");
     close_ui(ui);
 }
@@ -86,7 +75,7 @@ HXTEST(fonts_load) {
 HXTEST(measuring) {
     if (!have_fonts()) return;
     hxu *ui = open_ui();
-    SETUP(F && L, "fonts load");
+    SETUP(F, "fonts load");
     hxu_text_metrics m16 = hxu_text_measure(F, HXU_DP(16), "Hello, world", -1);
     hxu_text_metrics m32 = hxu_text_measure(F, HXU_DP(32), "Hello, world", -1);
     CHECK(m16.width > HXU_DP(70) && m16.width < HXU_DP(120), "16 dp width %g dp", HXU_TO_DP(m16.width));
@@ -103,7 +92,7 @@ HXTEST(measuring) {
 HXTEST(carets) {
     if (!have_fonts()) return;
     hxu *ui = open_ui();
-    SETUP(F && L, "fonts load");
+    SETUP(F, "fonts load");
     const char *he = "h\xc3\xa9llo";                /* héllo: é is two bytes */
     hxu_unit w1 = hxu_text_measure(F, HXU_DP(16), he, 1).width, w3 = hxu_text_measure(F, HXU_DP(16), he, 3).width;
     CHECK(hxu_text_index(F, HXU_DP(16), he, -1, 0) == 0, "caret at the start");
@@ -120,7 +109,7 @@ HXTEST(carets) {
 HXTEST(drawing_and_the_glyph_cache) {
     if (!have_fonts()) return;
     hxu *ui = open_ui();
-    SETUP(F && L, "fonts load");
+    SETUP(F, "fonts load");
     drawn_text = "Hello, world"; drawn_size = HXU_DP(16);
     hxu_surface_new(hxu_root(ui), &(hxu_surface_desc){ .anchor = HXU_STRETCH, .draw = draw_text });
     hxu_null_log_clear(ui);
@@ -139,9 +128,10 @@ HXTEST(drawing_and_the_glyph_cache) {
     close_ui(ui);
 }
 
-/* fallback: Liberation has no skull and crossbones, DejaVu does */
+/* fallback: Liberation Sans (or Arial) has no skull and crossbones, DejaVu does */
 HXTEST(fallback_fonts) {
     if (!have_fonts()) return;
+    if (!lib) hxtests_skip("no second font (Liberation Sans, or Arial)");
     hxu *ui = open_ui();
     SETUP(F && L, "fonts load");
     hxu_unit alone = hxu_text_measure(L, HXU_DP(16), "\xe2\x98\xa0", -1).width;

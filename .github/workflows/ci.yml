@@ -51,7 +51,8 @@ jobs:
   # The same make test, natively under MSYS2 (MinGW gcc, UCRT): the GL suites draw in Win32
   # windows through WGL. The runner has no GPU and Windows' own OpenGL is 1.1, so Mesa's
   # opengl32.dll (llvmpipe) goes beside the test programs, where Windows looks first. No
-  # sanitizers (MinGW has none); the text checks that need DejaVu Sans skip (no such font).
+  # sanitizers (MinGW has none). DejaVu Sans comes from MSYS2's package (HXU_TEST_FONTS, as a
+  # Windows path); the fallback test's second font is Windows' Arial.
   windows:
     name: Windows MinGW gcc (llvmpipe)
     runs-on: windows-latest
@@ -74,7 +75,7 @@ jobs:
         with:
           msystem: UCRT64
           update: false
-          install: make git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-mesa
+          install: make git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-mesa mingw-w64-ucrt-x86_64-ttf-dejavu
       - name: Versions
         run: |
           gcc --version | head -n 1
@@ -89,7 +90,10 @@ jobs:
         working-directory: hxui
         env:
           GALLIUM_DRIVER: llvmpipe     # Mesa on Windows prefers d3d12 (here on WARP); draw in software as on Linux
-        run: make test HXCI_ARGS="--junit build/junit.xml"
+        run: |
+          export HXU_TEST_FONTS="$(cygpath -m /ucrt64/share/fonts/TTF)"
+          ls "$HXU_TEST_FONTS/DejaVuSans.ttf"
+          make test HXCI_ARGS="--junit build/junit.xml"
       - name: Keep the failures' output
         if: failure()
         uses: actions/upload-artifact@v4

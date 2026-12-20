@@ -83,9 +83,10 @@ static hxu *run(float dpi, int check) {
     if (!ui) hxtests_skip("no display");
     static void *ttf; static size_t ttf_n;
     if (!ttf) {
-        const char *path = getenv("HXU_FONT") ? getenv("HXU_FONT") : "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
-        FILE *f = fopen(path, "rb");   /* the text checks measure DejaVu Sans; without it they skip */
-        if (f) { fseek(f, 0, SEEK_END); ttf_n = (size_t)ftell(f); fseek(f, 0, SEEK_SET); ttf = malloc(ttf_n); ttf_n = fread(ttf, 1, ttf_n, f); fclose(f); }
+        /* the text checks measure DejaVu Sans (HXU_FONT: that file; HXU_TEST_FONTS: its folder);
+           without it they skip */
+        const char *one = getenv("HXU_FONT");
+        ttf = test_font(&ttf_n, one && *one ? (const char *const[]){ one, NULL } : DEJAVU_SANS);
     }
     font = ttf ? hxu_font_new(ui, ttf, ttf_n, 0) : NULL;
     scene(ui);
