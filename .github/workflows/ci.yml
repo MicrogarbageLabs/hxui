@@ -87,6 +87,8 @@ jobs:
           cp /ucrt64/bin/opengl32.dll hxui/build/tests/
       - name: Test
         working-directory: hxui
+        env:
+          GALLIUM_DRIVER: llvmpipe     # Mesa on Windows prefers d3d12 (here on WARP); draw in software as on Linux
         run: make test HXCI_ARGS="--junit build/junit.xml"
       - name: Keep the failures' output
         if: failure()
