@@ -1,0 +1,49 @@
+# Builds hxui's tests and runs them through hxci (make test) on every push and
+# pull request. No display and no GPU here: the GL suites draw offscreen
+# (src/plat_headless.c, Mesa's surfaceless EGL) in software, with llvmpipe.
+# hxci and hxmix are checked out beside hxui, where the Makefile looks for them.
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    name: Linux gcc (headless, llvmpipe)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: hxui
+      - uses: actions/checkout@v4
+        with:
+          repository: MicrogarbageLabs/hxci
+          path: hxci
+      - uses: actions/checkout@v4
+        with:
+          repository: MicrogarbageLabs/hxmix
+          path: hxmix
+      - name: Install EGL, GLES2, Mesa and the test fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri \
+            fonts-dejavu-core fonts-liberation
+      - name: Versions
+        run: |
+          gcc --version | head -n 1
+          git -C hxci log --oneline -1
+          git -C hxmix log --oneline -1
+      - name: Test
+        working-directory: hxui
+        run: make test HXCI_ARGS="--junit build/junit.xml" HXU_VERBOSE=1
+      - name: Keep the failures' output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hxci-runs
+          path: |
+            hxui/build/junit.xml
+            hxui/build/hxci_temp/runs/
+          if-no-files-found: ignore

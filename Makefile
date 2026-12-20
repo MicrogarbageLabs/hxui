@@ -4,8 +4,10 @@
 # -ldl -lpthread -lm. This builds the tests and the demo.
 #
 #   make            tests, then the demo
-#   make test       core, text, shapes, media, audio (headless) and gl, shapes_gl (need a display; without
-#                   one they skip), sanitized, run by hxci (HXCI=../hxci: built into build/hxci).
+#   make test       core, text, shapes, media, audio and gl, shapes_gl, sanitized, run by hxci
+#                   (HXCI=../hxci: built into build/hxci). No windows: the GL suites draw offscreen
+#                   (src/plat_headless.c; on the GPU, or in software where there's none, as in CI).
+#                   GL_PLAT=x11 draws them in real windows on this desktop instead.
 #                   media and audio need hxmix (HXMIX=../hxmix). HXCI_ARGS adds options: --affected (only
 #                   what changed files reach, from the compilers' depfiles), -j N, --junit FILE
 #   make test-alone the same test binaries without hxci: each runs its tests in one process, in order.
@@ -30,7 +32,8 @@
 #                   import libs, e.g. FFmpeg-Builds' win64-lgpl-shared) at FFMPEG_WIN=../ffmpeg-win64
 #   make test-ffmpeg  the FFmpeg adapter's timing on a generated flash/beep clip (by hxci), then the
 #                   player's own self-test on it (needs the ffmpeg command and a display)
-#   make test-gpu   zero-copy video: the hw pack's pictures from the GPU against copies (VAAPI); by hxci
+#   make test-gpu   zero-copy video: the hw pack's pictures from the GPU against copies (VAAPI); by hxci.
+#                   Offscreen too (GL_PLAT), as is test-v4l2's drawing
 #   make test-v4l2  the V4L2 pack (the Pi's decoder) against the kernel's vicodec test driver:
 #                   copied and zero-copy pictures, seeking, a size change (sudo modprobe vicodec); by hxci
 #   make size       code size per file at -Os
@@ -48,6 +51,11 @@ B      := build
 CORE   := src/hxu_core.c src/hxu_record.c src/hxu_text.c src/hxu_path.c
 X11    := src/plat_x11.c src/gfx_gles2.c
 KMS    := src/plat_kms.c src/gfx_gles2.c
+HEADLESS := src/plat_headless.c src/gfx_gles2.c
+# the GL test suites (gl, shapes_gl, gpu, v4l2): headless (no window: Mesa's surfaceless EGL,
+# on the GPU or in software) unless GL_PLAT=x11 (real windows on this desktop)
+GL_PLAT ?= headless
+GLP    := $(if $(filter x11,$(GL_PLAT)),$(X11),$(if $(filter headless,$(GL_PLAT)),$(HEADLESS),$(error GL_PLAT is headless or x11)))
 WIN    := src/plat_win32.c src/gfx_gles2.c
 WIN_CC ?= x86_64-w64-mingw32-gcc
 SAN    := -O1 -g -fsanitize=address,undefined
@@ -81,11 +89,11 @@ SRC_text        := tests/text.c $(CORE) src/plat_null.c
 SRC_shapes      := tests/shapes.c $(CORE) src/plat_null.c
 SRC_media       := tests/media.c src/hxu_media.c $(CORE) src/plat_null.c $(MIXSRC)
 SRC_audio       := tests/audio.c src/hxu_media.c $(CORE) src/plat_null.c $(MIXSRC)
-SRC_gl          := tests/gl.c $(CORE) $(X11)
-SRC_shapes_gl   := tests/shapes_gl.c $(CORE) $(X11)
-SRC_gpu         := tests/gpu.c media/hxc_load.c $(CORE) $(X11)
+SRC_gl          := tests/gl.c $(CORE) $(GLP)
+SRC_shapes_gl   := tests/shapes_gl.c $(CORE) $(GLP)
+SRC_gpu         := tests/gpu.c media/hxc_load.c $(CORE) $(GLP)
 SRC_ffmpeg      := tests/ffmpeg.c media/hxu_ffmpeg.c media/hxc_load.c
-SRC_v4l2        := tests/v4l2.c media/hxc_load.c $(CORE) $(X11)
+SRC_v4l2        := tests/v4l2.c media/hxc_load.c $(CORE) $(GLP)
 SRC_transparent := tests/transparent.c $(CORE) $(X11)
 
 TFLAGS_media    := -I$(HXMIX)/include
@@ -111,6 +119,11 @@ obj_suite  = $(firstword $(subst /, ,$(patsubst $(T)/obj/%,%,$1)))
 obj_source = $(subst _up/,../,$(patsubst $(T)/obj/$(call obj_suite,$1)/%.o,%.c,$1))
 
 $(foreach t,$(TEST_SUITES) $(MORE_SUITES),$(eval $(T)/run_tests_$(t): $(call test_objs,$(t))))
+# the GL suites relink when GL_PLAT changes: the stamp's date moves only then
+$(foreach t,gl shapes_gl gpu v4l2,$(eval $(T)/run_tests_$(t): $(T)/gl_plat))
+$(T)/gl_plat: FORCE
+	@mkdir -p $(@D)
+	@echo $(GL_PLAT) | cmp -s - $@ 2>/dev/null || echo $(GL_PLAT) > $@
 $(T)/run_tests_%:
 	$(CC) $(SAN) $(filter %.o,$^) $(LIBS_$*) -o $@
 
@@ -268,3 +281,5 @@ clean:
 	rm -rf $(B) hxci_temp
 
 .PHONY: player-kms test-gpu-kms test-sdl3 demo-sdl3 shaders-sdl3 vector test-gpu test-v4l2 shaped test-transparent player-win test-ffmpeg player all test test-alone tsan demo kms test-kms win test-desktop-gl size clean
+
+FORCE:

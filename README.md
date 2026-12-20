@@ -18,7 +18,8 @@ Add `include/` to your include path and compile `src/hxu_core.c`, `src/hxu_recor
 | Windows: Win32 + WGL | `src/plat_win32.c src/gfx_gles2.c` | `-lgdi32 -luser32` (MSVC: automatic) |
 | full screen: DRM/KMS + GBM + EGL + evdev | `src/plat_kms.c src/gfx_gles2.c` | `-ldl -lpthread` |
 | SDL 3 + SDL_GPU (Vulkan) | `src/plat_sdl3.c src/gfx_sdlgpu.c` | SDL 3 (`pkg-config sdl3`) |
-| headless (tests) | `src/plat_null.c` | `-lpthread` |
+| offscreen GLES2, no display (tests, CI, servers): Mesa's surfaceless EGL, on the GPU or in software | `src/plat_headless.c src/gfx_gles2.c` | `-ldl -lpthread` |
+| no drawing at all (tests: logs what would be drawn) | `src/plat_null.c` | `-lpthread` |
 
 X11, DRM, GBM, EGL, GLES and opengl32.dll are loaded at runtime, so no development packages are needed to build. On Wayland desktops the X11 platform runs through XWayland.
 
