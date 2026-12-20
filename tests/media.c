@@ -205,6 +205,7 @@ HXTEST(pause_and_resume) {
         hxu_media_pause(m, 1);
         CHECK(hxu_media_paused(m), "paused");
         nap(30);                                      /* the device's queue drains */
+        hxu_media_update(m);                          /* a picture already due at the pause (a slow loop) */
         int64_t c0 = hxu_media_clock(m);
         pump(m, 400, &w);
         CHECK(w.hi - w.lo < 2000 && w.pictures == 0, "paused: the clock holds (%lld us) and no pictures (%d)",
