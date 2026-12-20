@@ -357,7 +357,10 @@ static void drawn(const packet *pk) {
     for (int i = 0; i < 3; i++) hxu_step(ui, 0);
     hxc_decoder *z = open_fwht(DW, DH, HXC_GPU_DMABUF), *c = open_fwht(DW, DH, 0);
     hxu_image *gi = hxu_image_new_yuv(ui, DW, DH, HXU_YUV_BT601), *ci = NULL;   /* ci: in the copies' colour, once known */
+    /* The two decoders run on their own, so either may be ahead: pair their pictures by time, not by
+     * arrival, waiting a little for the zero-copy one that goes with each copy. */
     hxu_gpu_picture *q[16];
+    int64_t qt[16];
     int qn = 0, frames = 0, compared = 0, worst = 0, imported = 0, tried = 0;
     for (int i = 0; z && c && i <= N; i++) {
         hxc_packet p = { 0 };
@@ -365,11 +368,24 @@ static void drawn(const packet *pk) {
         api->send(z, i < N ? &p : NULL);
         api->send(c, i < N ? &p : NULL);
         hxc_frame f;
-        while (api->receive(z, &f) == HXC_FRAME)
-            if (f.gpu) { if (qn < 16) q[qn++] = wrap_of(f.gpu); else f.gpu->release(f.gpu); }
         while (api->receive(c, &f) == HXC_FRAME) {
-            hxu_gpu_picture *gp = qn ? q[0] : NULL;
-            if (qn) memmove(q, q + 1, sizeof *q * (size_t)--qn);
+            hxu_gpu_picture *gp = NULL;
+            for (int wait = 0; !gp && wait < 1000; wait++) {
+                hxc_frame g;
+                while (qn < 16 && api->receive(z, &g) == HXC_FRAME)
+                    if (g.gpu) { qt[qn] = g.pts; q[qn++] = wrap_of(g.gpu); }
+                while (qn && qt[0] < f.pts) {            /* one the copies never had: let it go */
+                    q[0]->release(q[0]);
+                    memmove(q, q + 1, sizeof *q * (size_t)(qn - 1));
+                    memmove(qt, qt + 1, sizeof *qt * (size_t)--qn);
+                }
+                if (qn && qt[0] == f.pts) {
+                    gp = q[0];
+                    memmove(q, q + 1, sizeof *q * (size_t)(qn - 1));
+                    memmove(qt, qt + 1, sizeof *qt * (size_t)--qn);
+                } else if (qn) break;                    /* it's ahead: this copy has no partner */
+                else usleep(1000);
+            }
             frames++;
             if (!gp) continue;
             tried++;
