@@ -47,3 +47,53 @@ jobs:
             hxui/build/junit.xml
             hxui/build/hxci_temp/runs/
           if-no-files-found: ignore
+
+  # The same make test, natively under MSYS2 (MinGW gcc, UCRT): the GL suites draw in Win32
+  # windows through WGL. The runner has no GPU and Windows' own OpenGL is 1.1, so Mesa's
+  # opengl32.dll (llvmpipe) goes beside the test programs, where Windows looks first. No
+  # sanitizers (MinGW has none); the text checks that need DejaVu Sans skip (no such font).
+  windows:
+    name: Windows MinGW gcc (llvmpipe)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: hxui
+      - uses: actions/checkout@v4
+        with:
+          repository: MicrogarbageLabs/hxci
+          path: hxci
+      - uses: actions/checkout@v4
+        with:
+          repository: MicrogarbageLabs/hxmix
+          path: hxmix
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-mesa
+      - name: Versions
+        run: |
+          gcc --version | head -n 1
+          git -C hxci log --oneline -1
+          git -C hxmix log --oneline -1
+      - name: Mesa's OpenGL beside the tests
+        run: |
+          test -f /ucrt64/bin/opengl32.dll || { echo "no opengl32.dll in MSYS2's mesa package"; ls /ucrt64/bin | grep -i -E 'gl|gallium'; exit 1; }
+          mkdir -p hxui/build/tests
+          cp /ucrt64/bin/opengl32.dll hxui/build/tests/
+      - name: Test
+        working-directory: hxui
+        run: make test HXCI_ARGS="--junit build/junit.xml"
+      - name: Keep the failures' output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hxci-runs-windows
+          path: |
+            hxui/build/junit.xml
+            hxui/build/hxci_temp/runs/
+          if-no-files-found: ignore

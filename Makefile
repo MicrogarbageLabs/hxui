@@ -8,6 +8,8 @@
 #                   (HXCI=../hxci: built into build/hxci). No windows: the GL suites draw offscreen
 #                   (src/plat_headless.c; on the GPU, or in software where there's none, as in CI).
 #                   GL_PLAT=x11 draws them in real windows on this desktop instead.
+#                   On Windows it runs under MSYS2 (MinGW gcc): no sanitizers, the GL suites in
+#                   Win32 windows; HXUI_WINDOWS=1 CC=x86_64-w64-mingw32-gcc cross-builds the same.
 #                   media and audio need hxmix (HXMIX=../hxmix). HXCI_ARGS adds options: --affected (only
 #                   what changed files reach, from the compilers' depfiles), -j N, --junit FILE
 #   make test-alone the same test binaries without hxci: each runs its tests in one process, in order.
@@ -59,6 +61,17 @@ GLP    := $(if $(filter x11,$(GL_PLAT)),$(X11),$(if $(filter headless,$(GL_PLAT)
 WIN    := src/plat_win32.c src/gfx_gles2.c
 WIN_CC ?= x86_64-w64-mingw32-gcc
 SAN    := -O1 -g -fsanitize=address,undefined
+GLLIBS := -ldl -lpthread -lm
+# make test natively on Windows (MSYS2's MinGW gcc), or cross-compiled with HXUI_WINDOWS=1:
+# .exe names, no sanitizers (MinGW has none), the GL suites in Win32 windows through WGL
+HXUI_WINDOWS ?= $(if $(filter Windows_NT,$(OS)),1)
+ifeq ($(HXUI_WINDOWS),1)
+EXE    := .exe
+SAN    := -O1 -g
+GLP    := $(WIN)
+GLLIBS := -lgdi32 -luser32 -lpthread -lm
+TSTATIC := -static
+endif
 HXMIX  ?= ../hxmix
 HXMIX_OUT ?= $(HXMIX)/out/hxm_out_alsa.c
 SDL3_CFLAGS ?= $(shell pkg-config --cflags sdl3 2>/dev/null)
@@ -107,43 +120,44 @@ LIBS_text        := -lpthread -lm
 LIBS_shapes      := -lpthread -lm
 LIBS_media       := -lpthread -lm
 LIBS_audio       := -lpthread -lm
-LIBS_gl          := -ldl -lpthread -lm
-LIBS_shapes_gl   := -ldl -lpthread -lm
+LIBS_gl          := $(GLLIBS)
+LIBS_shapes_gl   := $(GLLIBS)
 LIBS_gpu         := -lavformat -lavcodec -lavutil -ldl -lpthread -lm
 LIBS_ffmpeg      := $(FFMPEG) -ldl -lpthread
-LIBS_v4l2        := -ldl -lpthread -lm
-LIBS_transparent := -ldl -lpthread -lm
+LIBS_v4l2        := $(GLLIBS)
+LIBS_transparent := $(GLLIBS)
 
 test_objs  = $(patsubst %.c,$(T)/obj/$1/%.o,$(subst ../,_up/,$(SRC_$1)))
 obj_suite  = $(firstword $(subst /, ,$(patsubst $(T)/obj/%,%,$1)))
 obj_source = $(subst _up/,../,$(patsubst $(T)/obj/$(call obj_suite,$1)/%.o,%.c,$1))
 
-$(foreach t,$(TEST_SUITES) $(MORE_SUITES),$(eval $(T)/run_tests_$(t): $(call test_objs,$(t))))
+$(foreach t,$(TEST_SUITES) $(MORE_SUITES),$(eval $(T)/run_tests_$(t)$(EXE): $(call test_objs,$(t))))
 # the GL suites relink when GL_PLAT changes: the stamp's date moves only then
-$(foreach t,gl shapes_gl gpu v4l2,$(eval $(T)/run_tests_$(t): $(T)/gl_plat))
+$(foreach t,gl shapes_gl gpu v4l2,$(eval $(T)/run_tests_$(t)$(EXE): $(T)/gl_plat))
 $(T)/gl_plat: FORCE
 	@mkdir -p $(@D)
 	@echo $(GL_PLAT) | cmp -s - $@ 2>/dev/null || echo $(GL_PLAT) > $@
-$(T)/run_tests_%:
-	$(CC) $(SAN) $(filter %.o,$^) $(LIBS_$*) -o $@
+$(T)/run_tests_%$(EXE):
+	$(CC) $(SAN) $(filter %.o,$^) $(TSTATIC) $(LIBS_$*) -o $@
 
 .SECONDEXPANSION:
 $(T)/obj/%.o: $$(call obj_source,$$@)
 	@mkdir -p $(@D)
-	$(CC) $(WARN) $(SAN) $(TINC) $(TFLAGS_$(call obj_suite,$@)) -MD -MP -MT $@ -MT $(T)/run_tests_$(call obj_suite,$@) -c $< -o $@
+	$(CC) $(WARN) $(SAN) $(TINC) $(TFLAGS_$(call obj_suite,$@)) -MD -MP -MT $@ -MT $(T)/run_tests_$(call obj_suite,$@)$(EXE) -c $< -o $@
 
 -include $(foreach t,$(TEST_SUITES) $(MORE_SUITES),$(patsubst %.o,%.d,$(call test_objs,$(t))))
 
 # hxci itself, from its sources (its own ./build.sh also runs its self-tests)
-HXCI_SRC := $(filter-out $(HXCI)/src/plat_win32.c,$(wildcard $(HXCI)/src/*.c))
-$(B)/hxci: $(HXCI_SRC) | $(B)
+HXCI_PLAT := $(if $(EXE),plat_posix.c,plat_win32.c)
+HXCI_SRC := $(filter-out $(HXCI)/src/$(HXCI_PLAT),$(wildcard $(HXCI)/src/*.c))
+$(B)/hxci$(EXE): $(HXCI_SRC) | $(B)
 	@test -n "$(HXCI_SRC)" || { echo "hxci not found at $(HXCI): clone it there, or set HXCI=path (make test-alone runs without it)"; exit 1; }
-	$(CC) -std=c99 -O2 -I$(HXCI)/include $(HXCI_SRC) -pthread -o $@
+	$(CC) -std=c99 -O2 -I$(HXCI)/include $(HXCI_SRC) $(if $(EXE),,-pthread) -o $@
 
-test: $(TEST_SUITES:%=$(T)/run_tests_%) $(B)/hxci
-	$(B)/hxci run $(TEST_SUITES:%=%/) $(HXCI_ARGS)
+test: $(TEST_SUITES:%=$(T)/run_tests_%$(EXE)) $(B)/hxci$(EXE)
+	$(B)/hxci$(EXE) run $(TEST_SUITES:%=%/) $(HXCI_ARGS)
 
-test-alone: $(TEST_SUITES:%=$(T)/run_tests_%)
+test-alone: $(TEST_SUITES:%=$(T)/run_tests_%$(EXE))
 	@for t in $(TEST_SUITES); do echo "== $$t"; $(T)/run_tests_$$t || exit 1; done
 
 # setarch -R: newer kernels randomise mmap more than TSan accepts. Each runs its tests in one process.
