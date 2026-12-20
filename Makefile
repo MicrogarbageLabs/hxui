@@ -22,6 +22,9 @@
 #                   cross-compiles, on Windows under MSYS2 use: make win WIN_CC=gcc)
 #   make test-desktop-gl  the GPU tests on desktop OpenGL here: the path Windows takes
 #   make player     examples/player: hxu_media + FFmpeg + hxmix on X11 (./build/player file-or-url ...)
+#   make player-kms the player full screen on DRM/KMS (./build/player_kms, from a console)
+#   make test-gpu-kms  zero-copy video against copies through the KMS platform (a Pi: GPU_CLIPS=h264);
+#                   runs alone, not through hxci
 #   make player-win the player for Windows, in build/player-win/ with the FFmpeg DLLs it needs:
 #                   copy the folder over. Needs an FFmpeg Windows shared build (with MinGW .dll.a
 #                   import libs, e.g. FFmpeg-Builds' win64-lgpl-shared) at FFMPEG_WIN=../ffmpeg-win64
@@ -164,6 +167,11 @@ player: | $(B)
 	$(CC) $(WARN) $(CFLAGS) $(INC) -Imedia examples/player.c media/hxu_ffmpeg.c media/hxc_load.c src/hxu_media.c $(CORE) $(X11) \
 		$(MIX) $(HXMIX)/out/hxm_out_alsa.c $(FFMPEG) -ldl -lpthread -lm -o $(B)/player
 
+# the same player full screen on DRM/KMS: run it from a text console (see README, "Full screen without X")
+player-kms: | $(B)
+	$(CC) $(WARN) $(CFLAGS) $(INC) -Imedia examples/player.c media/hxu_ffmpeg.c media/hxc_load.c src/hxu_media.c $(CORE) $(KMS) \
+		$(MIX) $(HXMIX)/out/hxm_out_alsa.c $(FFMPEG) -ldl -lpthread -lm -o $(B)/player_kms
+
 $(B)/sync.mp4: | $(B)
 	ffmpeg -v error -y -f lavfi -i "color=c=black:s=640x360:r=30:d=4,format=yuv420p,geq=lum='if(gte(T\,0.5)*lt(mod(T-0.5\,1)\,0.03)\,235\,16)':cb=128:cr=128" \
 		-f lavfi -i "aevalsrc='if(gte(t,0.5)*lt(mod(t-0.5,1),0.05),0.5*sin(2*PI*1000*t),0)':s=48000:d=4,aformat=channel_layouts=stereo" \
@@ -189,10 +197,19 @@ $(B)/gpu-hevc10.mp4: | $(B)
 # On a Pi, the V4L2 pack stands in for the hw pack, and only H.264 has a decoder: make test-gpu GPU_CLIPS=h264
 # (a clip that isn't made is a test that passes with a note)
 GPU_CLIPS ?= h264 hevc10
+NEED_HW_PACK = @test -f $(PACKDIR)/hxc_hw.so -o -f $(PACKDIR)/hxc_v4l2.so || \
+	{ echo "no hardware pack in $(PACKDIR): make -C packs PACK=hw (or PACK=v4l2) && make -C packs packs.txt"; exit 1; }
 test-gpu: $(foreach c,$(GPU_CLIPS),$(B)/gpu-$(c).mp4) $(T)/run_tests_gpu $(B)/hxci
-	@test -f $(PACKDIR)/hxc_hw.so -o -f $(PACKDIR)/hxc_v4l2.so || \
-		{ echo "no hardware pack in $(PACKDIR): make -C packs PACK=hw (or PACK=v4l2) && make -C packs packs.txt"; exit 1; }
+	$(NEED_HW_PACK)
 	$(B)/hxci run gpu/ $(HXCI_ARGS)
+
+# the same tests through the KMS platform, for a board with no X: from a text console it takes
+# the screen; with HXU_KMS_OFFSCREEN=1 it renders on the render node. Its binary runs alone, as
+# test-kms's do: under hxci its tests would have the X11 build's names (gpu/...)
+test-gpu-kms: $(foreach c,$(GPU_CLIPS),$(B)/gpu-$(c).mp4)
+	$(NEED_HW_PACK)
+	$(CC) $(WARN) $(SAN) $(TINC) $(TFLAGS_gpu) tests/gpu.c media/hxc_load.c $(CORE) $(KMS) $(LIBS_gpu) -o $(B)/gpu_kms
+	$(B)/gpu_kms
 
 # the V4L2 pack on this PC: vicodec stands in for the Pi's decoder (skips if it isn't loaded)
 test-v4l2: $(T)/run_tests_v4l2 $(B)/hxci
@@ -250,4 +267,4 @@ size: | $(B)
 clean:
 	rm -rf $(B) hxci_temp
 
-.PHONY: test-sdl3 demo-sdl3 shaders-sdl3 vector test-gpu test-v4l2 shaped test-transparent player-win test-ffmpeg player all test test-alone tsan demo kms test-kms win test-desktop-gl size clean
+.PHONY: player-kms test-gpu-kms test-sdl3 demo-sdl3 shaders-sdl3 vector test-gpu test-v4l2 shaped test-transparent player-win test-ffmpeg player all test test-alone tsan demo kms test-kms win test-desktop-gl size clean
