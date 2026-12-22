@@ -199,10 +199,22 @@ static uint32_t key_of(WPARAM vk) {
     case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL: return HXU_KEY_CTRL;
     case VK_MENU: case VK_LMENU: case VK_RMENU: return HXU_KEY_ALT;
     case VK_LWIN: case VK_RWIN: return HXU_KEY_SUPER;
+    case VK_APPS: return HXU_KEY_MENU;
+    case 0xA6: return HXU_KEY_BACK;                      /* VK_BROWSER_BACK */
+    case 0xAC: return HXU_KEY_HOMEPAGE;                  /* VK_BROWSER_HOME */
+    case 0x5F: return HXU_KEY_POWER;                     /* VK_SLEEP */
+    case 0xB3: return HXU_KEY_PLAY_PAUSE;                /* VK_MEDIA_PLAY_PAUSE */
+    case 0xFA: return HXU_KEY_PLAY;                      /* VK_PLAY */
+    case 0xB2: return HXU_KEY_STOP;                      /* VK_MEDIA_STOP */
+    case 0xB0: return HXU_KEY_NEXT;                      /* VK_MEDIA_NEXT_TRACK */
+    case 0xB1: return HXU_KEY_PREVIOUS;                  /* VK_MEDIA_PREV_TRACK */
+    case 0xAF: return HXU_KEY_VOLUME_UP;                 /* VK_VOLUME_UP */
+    case 0xAE: return HXU_KEY_VOLUME_DOWN;               /* VK_VOLUME_DOWN */
+    case 0xAD: return HXU_KEY_MUTE;                      /* VK_VOLUME_MUTE */
     }
     UINT c = MapVirtualKeyW((UINT)vk, 2 /* MAPVK_VK_TO_CHAR */) & 0x7FFF;
     if (c >= 'A' && c <= 'Z') c += 32;
-    return c >= 0x20 ? c : 0;
+    return c >= 0x20 ? c : HXU_KEY_OTHER;
 }
 
 static void feed_char(hxu *ui, wd *x, WCHAR w) {

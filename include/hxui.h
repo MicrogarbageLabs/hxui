@@ -131,15 +131,32 @@ typedef struct {
 } hxu_pointer;
 
 /* Keys: printable keys are their unshifted Unicode code point ('a', '1'),
- * the rest are below. */
+ * the rest are below.
+ *
+ * The keys from HXU_KEY_BACK on are a remote control's and a keyboard's
+ * media row. A remote's OK button is HXU_KEY_ENTER. A desktop may keep
+ * some for itself (volume, most often), and X11 passes on none that the
+ * kernel numbers above 255. HXU_KEY_OTHER is any key with no name here:
+ * hxu_key.scancode says which, in the platform's own numbers (evdev
+ * codes on KMS, keycodes on X11, scancodes on Windows and SDL). */
 enum {
     HXU_KEY_BACKSPACE = 8, HXU_KEY_TAB = 9, HXU_KEY_ENTER = 13, HXU_KEY_ESCAPE = 27,
     HXU_KEY_SPACE = 32, HXU_KEY_DELETE = 127,
     HXU_KEY_LEFT = 0x40000001, HXU_KEY_RIGHT, HXU_KEY_UP, HXU_KEY_DOWN,
     HXU_KEY_HOME, HXU_KEY_END, HXU_KEY_PAGE_UP, HXU_KEY_PAGE_DOWN, HXU_KEY_INSERT,
     HXU_KEY_SHIFT, HXU_KEY_CTRL, HXU_KEY_ALT, HXU_KEY_SUPER,
-    HXU_KEY_F1 = 0x40000101          /* .. HXU_KEY_F1 + 11 */
+    HXU_KEY_F1 = 0x40000101,         /* .. HXU_KEY_F1 + 11 */
+    HXU_KEY_BACK = 0x40000201, HXU_KEY_MENU, HXU_KEY_HOMEPAGE, HXU_KEY_INFO, HXU_KEY_POWER,
+    HXU_KEY_PLAY_PAUSE, HXU_KEY_PLAY, HXU_KEY_PAUSE, HXU_KEY_STOP,
+    HXU_KEY_NEXT, HXU_KEY_PREVIOUS, HXU_KEY_REWIND, HXU_KEY_FORWARD,
+    HXU_KEY_VOLUME_UP, HXU_KEY_VOLUME_DOWN, HXU_KEY_MUTE,
+    HXU_KEY_OTHER = 0x40000301
 };
+/* A key by name, as replay scripts write them ("enter", "f2", "back", "playpause",
+ * "volumeup", "a"): 0 if it's no key's name. And a key's name: NULL for a printable key
+ * (it is its own character) and for HXU_KEY_OTHER. */
+uint32_t    hxu_key_named(const char *name);
+const char *hxu_key_name(uint32_t key);
 typedef struct { uint32_t key; uint32_t scancode; uint16_t mods; uint8_t repeat; } hxu_key;
 typedef struct { char utf8[8]; } hxu_text;
 typedef struct { uint32_t frame; uint32_t dt_us; uint64_t time_us; } hxu_frame;

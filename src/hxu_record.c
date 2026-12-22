@@ -246,14 +246,6 @@ static char *quoted(char **p) {
 
 /* key names for "press": ctrl+shift+s, enter, f2, left... */
 static int key_named(const char *t, uint32_t *key, uint16_t *mods) {
-    static const struct { const char *n; uint32_t k; } NAMES[] = {
-        { "enter", HXU_KEY_ENTER }, { "return", HXU_KEY_ENTER }, { "tab", HXU_KEY_TAB }, { "esc", HXU_KEY_ESCAPE },
-        { "escape", HXU_KEY_ESCAPE }, { "backspace", HXU_KEY_BACKSPACE }, { "delete", HXU_KEY_DELETE },
-        { "del", HXU_KEY_DELETE }, { "space", HXU_KEY_SPACE }, { "left", HXU_KEY_LEFT }, { "right", HXU_KEY_RIGHT },
-        { "up", HXU_KEY_UP }, { "down", HXU_KEY_DOWN }, { "home", HXU_KEY_HOME }, { "end", HXU_KEY_END },
-        { "pageup", HXU_KEY_PAGE_UP }, { "pagedown", HXU_KEY_PAGE_DOWN }, { "insert", HXU_KEY_INSERT },
-        { "plus", '+' }, { "minus", '-' },
-    };
     *mods = 0;
     char part[16];
     for (;;) {
@@ -270,22 +262,9 @@ static int key_named(const char *t, uint32_t *key, uint16_t *mods) {
             continue;
         }
         if (t[n]) return 0;
-        for (size_t k = 0; k < sizeof NAMES / sizeof NAMES[0]; k++)
-            if (hxu__streq(part, NAMES[k].n)) { *key = NAMES[k].k; return 1; }
-        if (part[0] == 'f' && part[1] >= '1' && part[1] <= '9') {
-            uint32_t f = (uint32_t)(part[1] - '0');
-            if (part[2] >= '0' && part[2] <= '9' && !part[3]) f = f * 10 + (uint32_t)(part[2] - '0');
-            else if (part[2]) return 0;
-            if (f > 12) return 0;
-            *key = HXU_KEY_F1 + f - 1;
-            return 1;
-        }
-        if (n == 1 && (unsigned char)part[0] > ' ' && (unsigned char)part[0] < 127) {
-            char c = part[0];
-            *key = (uint32_t)(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
-            return 1;
-        }
-        return 0;
+        /* the last part is the key; a modifier's own name isn't one here ("ctrl" alone) */
+        *key = hxu_key_named(part);
+        return *key && !(*key >= HXU_KEY_SHIFT && *key <= HXU_KEY_SUPER);
     }
 }
 

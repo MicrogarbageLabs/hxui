@@ -415,7 +415,12 @@ static void open_inputs(kd *k) {
         indev d;
         memset(&d, 0, sizeof d);
         d.fd = fd;
-        if (TEST(ev, EV_KEY) && TEST(key, KEY_A) && TEST(key, KEY_Z)) d.kind |= IN_KEYS;
+        /* a keyboard, or the other half of a remote's dongle: its media and menu keys come as a
+         * device of their own with no letters on it */
+        if (TEST(ev, EV_KEY) && ((TEST(key, KEY_A) && TEST(key, KEY_Z)) || TEST(key, KEY_ENTER) || TEST(key, KEY_OK) ||
+                                 TEST(key, KEY_SELECT) || TEST(key, KEY_BACK) || TEST(key, KEY_HOMEPAGE) || TEST(key, KEY_MENU) ||
+                                 TEST(key, KEY_PLAYPAUSE) || TEST(key, KEY_VOLUMEUP)))
+            d.kind |= IN_KEYS;
         if (TEST(ev, EV_REL) && TEST(rel, REL_X) && TEST(rel, REL_Y)) d.kind |= IN_REL;
         unsigned long prop[1] = { 0 };
         ioctl(fd, EVIOCGPROP(sizeof prop), prop);
@@ -479,12 +484,29 @@ static uint32_t key_of(int code) {
     case KEY_LEFTCTRL: case KEY_RIGHTCTRL: return HXU_KEY_CTRL;
     case KEY_LEFTALT: case KEY_RIGHTALT: return HXU_KEY_ALT;
     case KEY_LEFTMETA: case KEY_RIGHTMETA: return HXU_KEY_SUPER;
+    case KEY_OK: case KEY_SELECT: return HXU_KEY_ENTER;  /* a remote's middle button */
+    case KEY_BACK: case KEY_EXIT: return HXU_KEY_BACK;
+    case KEY_MENU: case KEY_COMPOSE: case KEY_CONTEXT_MENU: return HXU_KEY_MENU;
+    case KEY_HOMEPAGE: return HXU_KEY_HOMEPAGE;
+    case KEY_INFO: return HXU_KEY_INFO;
+    case KEY_POWER: case KEY_SLEEP: return HXU_KEY_POWER;
+    case KEY_PLAYPAUSE: return HXU_KEY_PLAY_PAUSE;
+    case KEY_PLAY: case KEY_PLAYCD: return HXU_KEY_PLAY;
+    case KEY_PAUSECD: return HXU_KEY_PAUSE;
+    case KEY_STOP: case KEY_STOPCD: return HXU_KEY_STOP;
+    case KEY_NEXTSONG: return HXU_KEY_NEXT;
+    case KEY_PREVIOUSSONG: return HXU_KEY_PREVIOUS;
+    case KEY_REWIND: return HXU_KEY_REWIND;
+    case KEY_FASTFORWARD: return HXU_KEY_FORWARD;
+    case KEY_VOLUMEUP: return HXU_KEY_VOLUME_UP;
+    case KEY_VOLUMEDOWN: return HXU_KEY_VOLUME_DOWN;
+    case KEY_MUTE: return HXU_KEY_MUTE;
     }
     if (code >= KEY_F1 && code <= KEY_F10) return HXU_KEY_F1 + (uint32_t)(code - KEY_F1);
     if (code == KEY_F11) return HXU_KEY_F1 + 10;
     if (code == KEY_F12) return HXU_KEY_F1 + 11;
     if (code > 0 && (size_t)code < sizeof US / sizeof US[0] && US[code][0]) return (uint32_t)(unsigned char)US[code][0];
-    return 0;
+    return HXU_KEY_OTHER;
 }
 
 static void update_mods(kd *k, int code, int down) {

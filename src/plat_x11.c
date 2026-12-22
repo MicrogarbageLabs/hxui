@@ -716,8 +716,22 @@ static uint32_t key_of(KeySym k) {
     case 0xFFE3: case 0xFFE4: return HXU_KEY_CTRL;
     case 0xFFE9: case 0xFFEA: return HXU_KEY_ALT;
     case 0xFFEB: case 0xFFEC: return HXU_KEY_SUPER;
+    case 0xFF67: case 0x1008FF65: return HXU_KEY_MENU;       /* Menu, XF86MenuKB */
+    case 0x1008FF26: return HXU_KEY_BACK;                    /* the XF86 keysyms from here */
+    case 0x1008FF18: return HXU_KEY_HOMEPAGE;
+    case 0x1008FF2A: case 0x1008FF2F: return HXU_KEY_POWER;  /* PowerOff, Sleep */
+    case 0x1008FF14: return HXU_KEY_PLAY_PAUSE;              /* AudioPlay: what a play/pause key is here */
+    case 0x1008FF31: return HXU_KEY_PAUSE;
+    case 0x1008FF15: return HXU_KEY_STOP;
+    case 0x1008FF17: return HXU_KEY_NEXT;
+    case 0x1008FF16: return HXU_KEY_PREVIOUS;
+    case 0x1008FF3E: return HXU_KEY_REWIND;
+    case 0x1008FF97: return HXU_KEY_FORWARD;
+    case 0x1008FF13: return HXU_KEY_VOLUME_UP;
+    case 0x1008FF11: return HXU_KEY_VOLUME_DOWN;
+    case 0x1008FF12: return HXU_KEY_MUTE;
     }
-    return 0;
+    return HXU_KEY_OTHER;
 }
 
 /* Latin-1 to UTF-8; out holds 2 * n + 1 */

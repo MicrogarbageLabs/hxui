@@ -659,6 +659,43 @@ HXTEST(tutorial_named_spots) {
     hxu_close(ui);
 }
 
+/* a remote control's keys: named, and pressed from a script */
+HXTEST(remote_keys) {
+    static const struct { const char *n; uint32_t k; } all[] = {
+        { "back", HXU_KEY_BACK }, { "menu", HXU_KEY_MENU }, { "homepage", HXU_KEY_HOMEPAGE }, { "info", HXU_KEY_INFO },
+        { "power", HXU_KEY_POWER }, { "playpause", HXU_KEY_PLAY_PAUSE }, { "play", HXU_KEY_PLAY }, { "pause", HXU_KEY_PAUSE },
+        { "stop", HXU_KEY_STOP }, { "next", HXU_KEY_NEXT }, { "previous", HXU_KEY_PREVIOUS }, { "rewind", HXU_KEY_REWIND },
+        { "forward", HXU_KEY_FORWARD }, { "volumeup", HXU_KEY_VOLUME_UP }, { "volumedown", HXU_KEY_VOLUME_DOWN },
+        { "mute", HXU_KEY_MUTE }, { "enter", HXU_KEY_ENTER }, { "esc", HXU_KEY_ESCAPE }, { "pageup", HXU_KEY_PAGE_UP },
+        { "f1", HXU_KEY_F1 }, { "f12", HXU_KEY_F1 + 11 }, { "space", ' ' }, { "plus", '+' },
+    };
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) {
+        const char *n = hxu_key_name(all[i].k);
+        if (hxu_key_named(all[i].n) != all[i].k || !n || strcmp(n, all[i].n)) wrong++;
+        for (size_t j = 0; j < i; j++) wrong += all[j].k == all[i].k;        /* each its own number */
+    }
+    CHECK(wrong == 0, "every key by its name and back (%d wrong)", wrong);
+    CHECK(hxu_key_named("return") == HXU_KEY_ENTER && hxu_key_named("A") == 'a' && hxu_key_named("7") == '7',
+          "second names, and a character is its own key");
+    CHECK(!hxu_key_named("") && !hxu_key_named("f13") && !hxu_key_named("f0") && !hxu_key_named("nope") && !hxu_key_named("ab"),
+          "what isn't a key's name");
+    CHECK(!hxu_key_name('a') && !hxu_key_name(HXU_KEY_OTHER) && !hxu_key_name(0), "a printable key and an unnamed one have no name");
+
+    hxu *ui = rec_ui(96, 500, 300);
+    trace[0] = 0;
+    int bad = hxu_replay(ui, "0 move /canvas 0.5 0.5 1 0\n+0 click\n+0 press back\n+0 press playpause\n+0 press ctrl+volumeup\n");
+    CHECK(bad == 0, "the remote's keys parse in a script (%d bad)", bad);
+    for (int i = 0; i < 60 && hxu_replaying(ui); i++) hxu_step(ui, 0);
+    char want[160];
+    snprintf(want, sizeof want, "canvas key.down %u|canvas key.up %u|canvas key.down %u|canvas key.up %u|canvas key.down %u|",
+             (unsigned)HXU_KEY_BACK, (unsigned)HXU_KEY_BACK, (unsigned)HXU_KEY_PLAY_PAUSE, (unsigned)HXU_KEY_PLAY_PAUSE,
+             (unsigned)HXU_KEY_VOLUME_UP);
+    CHECK(strstr(trace, want) != NULL, "pressed in order: %s", trace);
+    CHECK(hxu_replay(ui, "0 press ctrl\n0 press shift+alt\n") == 2, "a modifier alone is no key to press");
+    hxu_close(ui);
+}
+
 /* lines that don't parse are counted */
 HXTEST(tutorial_bad_lines) {
     hxu *ui = rec_ui(96, 500, 300);

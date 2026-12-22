@@ -63,10 +63,25 @@ static uint32_t key_of(SDL_Keycode k) {
     case SDLK_LCTRL: case SDLK_RCTRL: return HXU_KEY_CTRL;
     case SDLK_LALT: case SDLK_RALT: return HXU_KEY_ALT;
     case SDLK_LGUI: case SDLK_RGUI: return HXU_KEY_SUPER;
-    case SDLK_KP_ENTER: return HXU_KEY_ENTER;
+    case SDLK_KP_ENTER: case SDLK_SELECT: return HXU_KEY_ENTER;
+    case SDLK_AC_BACK: return HXU_KEY_BACK;
+    case SDLK_APPLICATION: case SDLK_MENU: return HXU_KEY_MENU;
+    case SDLK_AC_HOME: return HXU_KEY_HOMEPAGE;
+    case SDLK_POWER: case SDLK_SLEEP: return HXU_KEY_POWER;
+    case SDLK_MEDIA_PLAY_PAUSE: return HXU_KEY_PLAY_PAUSE;
+    case SDLK_MEDIA_PLAY: return HXU_KEY_PLAY;
+    case SDLK_MEDIA_PAUSE: return HXU_KEY_PAUSE;
+    case SDLK_MEDIA_STOP: return HXU_KEY_STOP;
+    case SDLK_MEDIA_NEXT_TRACK: return HXU_KEY_NEXT;
+    case SDLK_MEDIA_PREVIOUS_TRACK: return HXU_KEY_PREVIOUS;
+    case SDLK_MEDIA_REWIND: return HXU_KEY_REWIND;
+    case SDLK_MEDIA_FAST_FORWARD: return HXU_KEY_FORWARD;
+    case SDLK_VOLUMEUP: return HXU_KEY_VOLUME_UP;
+    case SDLK_VOLUMEDOWN: return HXU_KEY_VOLUME_DOWN;
+    case SDLK_MUTE: return HXU_KEY_MUTE;
     default: break;
     }
-    return (k & SDLK_SCANCODE_MASK) ? 0 : (uint32_t)k;   /* Backspace, Tab, Enter, Escape, Delete: the same numbers */
+    return (k & SDLK_SCANCODE_MASK) || !k ? HXU_KEY_OTHER : (uint32_t)k;   /* Backspace, Tab, Enter, Escape, Delete: the same numbers */
 }
 
 static int button_of(Uint8 b) {

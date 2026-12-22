@@ -510,6 +510,40 @@ void hxu__text(hxu *ui, const char *utf8, int from_replay) {
     hxu_emit(t, HXU_EV_TEXT, &tx, sizeof tx);
 }
 
+/* the first name of a key is the one hxu_key_name gives */
+static const struct { const char *n; uint32_t k; } KEY_NAMES[] = {
+    { "enter", HXU_KEY_ENTER }, { "return", HXU_KEY_ENTER }, { "tab", HXU_KEY_TAB }, { "esc", HXU_KEY_ESCAPE },
+    { "escape", HXU_KEY_ESCAPE }, { "backspace", HXU_KEY_BACKSPACE }, { "delete", HXU_KEY_DELETE },
+    { "del", HXU_KEY_DELETE }, { "space", HXU_KEY_SPACE }, { "left", HXU_KEY_LEFT }, { "right", HXU_KEY_RIGHT },
+    { "up", HXU_KEY_UP }, { "down", HXU_KEY_DOWN }, { "home", HXU_KEY_HOME }, { "end", HXU_KEY_END },
+    { "pageup", HXU_KEY_PAGE_UP }, { "pagedown", HXU_KEY_PAGE_DOWN }, { "insert", HXU_KEY_INSERT },
+    { "plus", '+' }, { "minus", '-' },
+    { "back", HXU_KEY_BACK }, { "menu", HXU_KEY_MENU }, { "homepage", HXU_KEY_HOMEPAGE }, { "info", HXU_KEY_INFO },
+    { "power", HXU_KEY_POWER }, { "playpause", HXU_KEY_PLAY_PAUSE }, { "play", HXU_KEY_PLAY }, { "pause", HXU_KEY_PAUSE },
+    { "stop", HXU_KEY_STOP }, { "next", HXU_KEY_NEXT }, { "previous", HXU_KEY_PREVIOUS }, { "rewind", HXU_KEY_REWIND },
+    { "forward", HXU_KEY_FORWARD }, { "volumeup", HXU_KEY_VOLUME_UP }, { "volumedown", HXU_KEY_VOLUME_DOWN },
+    { "mute", HXU_KEY_MUTE },
+    { "shift", HXU_KEY_SHIFT }, { "ctrl", HXU_KEY_CTRL }, { "alt", HXU_KEY_ALT }, { "super", HXU_KEY_SUPER },
+};
+static const char *const F_NAMES[12] = { "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12" };
+
+uint32_t hxu_key_named(const char *name) {
+    for (size_t k = 0; k < sizeof KEY_NAMES / sizeof KEY_NAMES[0]; k++)
+        if (hxu__streq(name, KEY_NAMES[k].n)) return KEY_NAMES[k].k;
+    for (uint32_t f = 0; f < 12; f++)
+        if (hxu__streq(name, F_NAMES[f])) return HXU_KEY_F1 + f;
+    if ((unsigned char)name[0] > ' ' && (unsigned char)name[0] < 127 && !name[1])
+        return (uint32_t)(name[0] >= 'A' && name[0] <= 'Z' ? name[0] - 'A' + 'a' : name[0]);
+    return 0;
+}
+
+const char *hxu_key_name(uint32_t key) {
+    for (size_t k = 0; k < sizeof KEY_NAMES / sizeof KEY_NAMES[0]; k++)
+        if (KEY_NAMES[k].k == key) return KEY_NAMES[k].n;
+    if (key >= HXU_KEY_F1 && key < HXU_KEY_F1 + 12) return F_NAMES[key - HXU_KEY_F1];
+    return NULL;
+}
+
 void hxu_feed_pointer(hxu *ui, hxu_evt type, float x, float y, int button, uint16_t mods) {
     hxu__pointer_px(ui, type, x, y, button, mods, 0);
 }
