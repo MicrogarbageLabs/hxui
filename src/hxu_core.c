@@ -1127,6 +1127,7 @@ uint32_t hxu_frame_count(const hxu *ui) { return ui->frame; }
 uint64_t hxu_time_us(const hxu *ui) { return ui->plat->now_us() - ui->t0; }
 
 void hxu_window_title(hxu *ui, const char *t) { if (ui->plat->title) ui->plat->title(ui, t); }
+int hxu_screen_power(hxu *ui, int on) { return ui && ui->plat->screen ? ui->plat->screen(ui, on) : -1; }
 void hxu_window_begin_move(hxu *ui) { if (ui->plat->begin_move) ui->plat->begin_move(ui); }
 void hxu_window_begin_resize(hxu *ui, int edges) { if (ui->plat->begin_resize) ui->plat->begin_resize(ui, edges); }
 

@@ -228,6 +228,7 @@ typedef struct {
     struct gbm_surface *gs;
     struct gbm_bo      *front, *cursor;
     int              modeset, cursor_on;
+    int              screen_off;       /* the signal is stopped (hxu_screen_power) */
     EGLDisplay       edpy;
     hxu_dmabuf       dmabuf;          /* GPU pictures in */
     EGLSurface       esurf;
@@ -777,7 +778,7 @@ static void p_present(hxu *ui) {
     L.eglSwapBuffers(k->edpy, k->esurf);
     struct gbm_bo *bo = L.gbm_surface_lock_front_buffer(k->gs);
     if (!bo) return;
-    if (k->offscreen) { L.gbm_surface_release_buffer(k->gs, bo); return; }
+    if (k->offscreen || k->screen_off) { L.gbm_surface_release_buffer(k->gs, bo); return; }
     uint32_t fb = fb_of(k, bo);
     if (!fb) { L.gbm_surface_release_buffer(k->gs, bo); return; }
     if (!k->modeset) {
@@ -790,6 +791,24 @@ static void p_present(hxu *ui) {
     }
     if (k->front) L.gbm_surface_release_buffer(k->gs, k->front);
     k->front = bo;
+}
+
+/* The screen off: the CRTC is given no picture, which stops the connector's signal. On again:
+   the next present sets the mode afresh, as the first one did. */
+static int p_screen(hxu *ui, int on) {
+    kd *k = KD(ui);
+    if (!k || k->offscreen) return -1;
+    if (!on && !k->screen_off) {
+        if (k->modeset && L.drmModeSetCrtc(k->fd, k->crtc, 0, 0, 0, NULL, 0, NULL)) {
+            fprintf(stderr, "hxui kms: turning the screen off: %s\n", strerror(errno));
+            return -1;
+        }
+        k->screen_off = 1;
+    } else if (on && k->screen_off) {
+        k->screen_off = 0;
+        k->modeset = 0;
+    }
+    return 0;
 }
 
 static void p_lock(hxu *ui) { pthread_mutex_lock(&KD(ui)->mtx); }
@@ -808,5 +827,6 @@ static int p_gpu_bind(hxu *ui, const hxu_gpu_picture *pic, int plane, int w, int
 const hxu_plat hxu_platform = {
     "kms", p_open, p_close, p_pump, p_wait, p_wake, p_present, NULL, NULL, NULL,
     p_lock, p_unlock, p_self, now_us, NULL, p_gpu_types, p_gpu_bind,
-    NULL, NULL, NULL   /* clipboard: the core's buffer; no cursor shapes */
+    NULL, NULL, NULL,  /* clipboard: the core's buffer; no cursor shapes */
+    p_screen
 };

@@ -1195,5 +1195,6 @@ static int p_gpu_bind(hxu *ui, const hxu_gpu_picture *pic, int plane, int w, int
 const hxu_plat hxu_platform = {
     "x11", p_open, p_close, p_pump, p_wait, p_wake, p_present, p_title, p_begin_move, p_begin_resize,
     p_lock, p_unlock, p_self, p_now, p_handle, p_gpu_types, p_gpu_bind,
-    p_clip_set, p_clip_get, p_cursor
+    p_clip_set, p_clip_get, p_cursor,
+    NULL               /* the screen: the desktop's to turn off */
 };

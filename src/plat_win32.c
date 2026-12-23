@@ -650,5 +650,6 @@ static char *p_clip_get(hxu *ui, size_t *len) {
 const hxu_plat hxu_platform = {
     "win32", p_open, p_close, p_pump, p_wait, p_wake, p_present, p_title, p_begin_move, p_begin_resize,
     p_lock, p_unlock, p_self, p_now, p_handle, NULL, NULL,  /* GPU pictures: not yet (D3D11 interop) */
-    p_clip_set, p_clip_get, p_cursor
+    p_clip_set, p_clip_get, p_cursor,
+    NULL               /* the screen: the desktop's to turn off */
 };

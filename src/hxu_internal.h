@@ -135,6 +135,7 @@ typedef struct hxu_plat {
     int      (*clip_set)(hxu *ui, const char *utf8, size_t n);   /* 0 ok */
     char    *(*clip_get)(hxu *ui, size_t *n);                    /* HXU_MALLOC'd, NUL-terminated; NULL: none */
     void     (*cursor)(hxu *ui, int shape);                      /* HXU_CURSOR_*; may be NULL */
+    int      (*screen)(hxu *ui, int on);                         /* the display's signal off or on; 0 ok. May be NULL */
 } hxu_plat;
 
 extern const hxu_plat hxu_platform;   /* the one compiled in */

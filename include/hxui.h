@@ -262,6 +262,13 @@ uint64_t hxu_time_us(const hxu *ui);
 int  hxu_screenshot(hxu *ui, uint32_t *argb);
 void hxu_size_px(const hxu *ui, int *w, int *h);
 
+/* Turn the display itself off (on 0) or on again: where the program has the whole screen
+ * (DRM/KMS) the signal stops, so a television shows "no signal" and goes to its own standby.
+ * The program runs on, and input still arrives; nothing is shown until it's turned on again,
+ * and the next frame then is drawn whole. 0, or -1 where there's no such thing (a window on
+ * someone else's desktop): draw black instead. */
+int  hxu_screen_power(hxu *ui, int on);
+
 void hxu_window_title(hxu *ui, const char *title);
 void hxu_window_begin_move(hxu *ui);
 /* The native window: an X11 Window or a Windows HWND, for things hxui doesn't do. 0 if none. */
