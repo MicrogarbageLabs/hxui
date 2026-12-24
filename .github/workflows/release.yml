@@ -1,0 +1,94 @@
+# Builds the release packages and publishes them.
+#   push a tag v*           -> a release named after the tag
+#   every night (05:30 UTC) -> the "nightly" pre-release, replaced, if main
+#                              changed since the last one
+#   Actions > release > Run -> the same as the nightly, run now
+#
+# The tests (ci.yml: Linux and Windows) run first, and nothing is published
+# unless they pass. Packages, made on Linux by tools/dist.sh (make dist) with
+# gcc and MinGW-w64, against hxmix's release (ci/get-hxmix.sh) for the audio:
+#   hxui-linux-x86_64.tar.gz     libhxui-{x11,kms,headless,null,audio,media}.a,
+#                                include/, src/, media/, the docs
+#   hxui-windows-x86_64.zip      libhxui-{win32,null,audio,media}.a and the same
+#   hxui-sha256.txt              both packages' SHA-256, for fetch scripts to check
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  schedule:
+    - cron: "30 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      skip: ${{ steps.skip.outputs.skip }}
+    steps:
+      - name: Skip the nightly if nothing changed
+        id: skip
+        run: |
+          last=$(gh release view nightly --repo "$GITHUB_REPOSITORY" --json targetCommitish --jq .targetCommitish 2>/dev/null || true)
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$last" = "$GITHUB_SHA" ]; then echo "skip=1" >> "$GITHUB_OUTPUT"; fi
+
+  test:
+    needs: check
+    if: needs.check.outputs.skip != '1'
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: hxui
+      - name: Install MinGW-w64 and zip
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-mingw-w64-x86-64 zip
+      - name: Get hxmix (its release, for the audio libraries' headers)
+        run: hxui/ci/get-hxmix.sh hxmix
+      - name: Build the packages
+        working-directory: hxui
+        run: |
+          make dist HXMIX=../hxmix
+          cd build/dist
+          sha256sum hxui-linux-x86_64.tar.gz hxui-windows-x86_64.zip > hxui-sha256.txt
+          cat hxui-sha256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: |
+            hxui/build/dist/hxui-linux-x86_64.tar.gz
+            hxui/build/dist/hxui-windows-x86_64.zip
+            hxui/build/dist/hxui-sha256.txt
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: dist
+      - name: Publish the release
+        if: github.event_name == 'push'
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "hxui $GITHUB_REF_NAME" --generate-notes \
+            dist/hxui-linux-x86_64.tar.gz dist/hxui-windows-x86_64.zip dist/hxui-sha256.txt
+      - name: Publish the nightly
+        if: github.event_name != 'push'
+        run: |
+          gh release delete nightly --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes 2>/dev/null || true
+          gh release create nightly --repo "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" \
+            --title "Nightly build $(date -u +%Y-%m-%d)" \
+            --notes "Built automatically from ${GITHUB_REF_NAME} at ${GITHUB_SHA:0:7} on $(date -u '+%Y-%m-%d %H:%M UTC'). Passed the tests on Linux and Windows; use a numbered release for anything that matters." \
+            dist/hxui-linux-x86_64.tar.gz dist/hxui-windows-x86_64.zip dist/hxui-sha256.txt

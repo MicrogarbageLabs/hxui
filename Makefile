@@ -44,6 +44,8 @@
 #                   SDL3_LIBS) and a GPU that takes SPIR-V (Vulkan). MinGW has no sanitizers: SAN=-g
 #   make demo-sdl3  examples/demo on SDL 3 (./build/demo_sdl3), sound through HXMIX_OUT
 #   make shaders-sdl3  rebuild src/hxu_sdlgpu_spv.h from shaders/ (needs glslc)
+#   make dist       the release packages in build/dist/: libraries for Linux and Windows (MinGW-w64),
+#                   headers and sources (tools/dist.sh; HXMIX for hxmix's headers)
 
 CC     ?= cc
 CFLAGS ?= -O2
@@ -286,6 +288,9 @@ demo-sdl3: | $(B)
 shaders-sdl3:
 	tools/sdlgpu_shaders.sh
 
+dist:
+	HXMIX=$(HXMIX) CC=$(CC) WIN_CC=$(WIN_CC) tools/dist.sh
+
 size: | $(B)
 	@for f in hxu_core hxu_record hxu_text hxu_path gfx_gles2 plat_x11 plat_kms plat_null; do \
 		$(CC) $(WARN) -Os $(INC) -c src/$$f.c -o $(B)/$$f.os; done
@@ -294,6 +299,6 @@ size: | $(B)
 clean:
 	rm -rf $(B) hxci_temp
 
-.PHONY: player-kms test-gpu-kms test-sdl3 demo-sdl3 shaders-sdl3 vector test-gpu test-v4l2 shaped test-transparent player-win test-ffmpeg player all test test-alone tsan demo kms test-kms win test-desktop-gl size clean
+.PHONY: dist player-kms test-gpu-kms test-sdl3 demo-sdl3 shaders-sdl3 vector test-gpu test-v4l2 shaped test-transparent player-win test-ffmpeg player all test test-alone tsan demo kms test-kms win test-desktop-gl size clean
 
 FORCE:

@@ -8,6 +8,27 @@ It draws with OpenGL ES 2.0, which also runs on a Raspberry Pi Zero's VideoCore 
 
 ![the demo](docs/demo.png)
 
+## Download
+
+The [releases](https://github.com/MicrogarbageLabs/hxui/releases) have a package for Linux and one for Windows (MinGW-w64), and `hxui-sha256.txt` to check them against. The [nightly](https://github.com/MicrogarbageLabs/hxui/releases/tag/nightly) is the latest `main` that passed the tests, rebuilt every night it changes. Each package has the headers, the sources (to compile in instead) and these static libraries, built in release. A platform library is the core and that platform together, so a program links one:
+
+| Library | Platform | Link |
+|---|---|---|
+| `libhxui-x11.a` | X11 + EGL + GLES2 (Linux) | `-ldl -lpthread -lm` |
+| `libhxui-kms.a` | DRM/KMS full screen (Linux) | `-ldl -lpthread -lm` |
+| `libhxui-headless.a` | offscreen GLES2 (Linux) | `-ldl -lpthread -lm` |
+| `libhxui-win32.a` | Win32 + WGL (Windows) | `-lgdi32 -luser32 -lm` |
+| `libhxui-null.a` | no drawing, for tests (both) | `-lpthread -lm` |
+| `libhxui-audio.a`, `libhxui-media.a` | [sound](#sound) and [audio and video](#audio-and-video), before the platform library | [hxmix](https://github.com/MicrogarbageLabs/hxmix/releases)'s libraries, after it |
+
+```sh
+cc app.c -Ihxui-linux-x86_64/include -Ihxmix-linux-x86_64/include \
+   hxui-linux-x86_64/libhxui-audio.a hxui-linux-x86_64/libhxui-x11.a \
+   hxmix-linux-x86_64/libhxmix-out-alsa.a hxmix-linux-x86_64/libhxmix.a -ldl -lpthread -lm
+```
+
+SDL 3 isn't prebuilt (it needs SDL's headers): compile its two files from `src/`. `make dist` (`tools/dist.sh`) makes the packages in `build/dist/`.
+
 ## Use
 
 Add `include/` to your include path and compile `src/hxu_core.c`, `src/hxu_record.c`, `src/hxu_text.c`, `src/hxu_path.c` and one platform, and link `-lm`:
